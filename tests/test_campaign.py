@@ -7,11 +7,11 @@ from unittest.mock import Mock
 import pytest
 
 from vpaexp import campaign, cli, config, metrics, rq4
-from vpaexp.campaign_report import analyze
+from vpaexp.campaign_report import analyze, paired
 from vpaexp.records import load_run
 from vpaexp.workload import Workload
 
-from .synthetic import scenario
+from .synthetic import scenario, write_run
 
 
 def test_single_cli_requires_full_day_calibration_and_records_24x(
@@ -40,6 +40,59 @@ def test_single_cli_requires_full_day_calibration_and_records_24x(
     assert plan.flags == config.campaign_flags()
 
 
+@pytest.mark.parametrize(("name", "extra", "expected_mib"), [
+    ("pagerank", [], 65536), ("matmul", ["--static-memory-mib", "98304"], 98304)])
+def test_single_static_uses_matching_baseline_and_generous_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, extra: list[str], expected_mib: int
+) -> None:
+    workload = Workload.load(name)
+    root = tmp_path / "full/campaign" / name
+    folder = root / "calibration" / workload.calibration_key("full")
+    folder.mkdir(parents=True)
+    offsets = campaign.schedule("single", "target")
+    cal = {"key": workload.calibration_key("full"), "cpu_m": 30000, "service_s": .95,
+           "memory_bytes": 2048 * config.MI, "schedule_hash": campaign.fingerprint(offsets)}
+    (folder / "single-24x-target.json").write_text(json.dumps(cal))
+    monkeypatch.setattr(sys, "argv", ["vpaexp", "--profile", "full", "--results", str(tmp_path), "run",
+                        "--window", "single", "--scenario", "single", "--workload", name, "--policy", "static", *extra])
+    executor = Mock(side_effect=ConnectionError("offline test cluster"))
+    monkeypatch.setattr(rq4, "execute_campaign", executor)
+    baseline = root / "runs" / "first" / "target"
+    baseline.mkdir(parents=True)
+    meta = {"setting": "default", "scenario": "single", "trace": "target", "calibration": cal,
+            "schedule_hash": cal["schedule_hash"], "replay_duration_s": 3600}
+    mismatches: list[tuple[dict[str, object], bool]] = [
+        ({"replay_duration_s": 120}, True), ({"calibration": {}}, True), ({"setting": "tuned"}, True), ({}, False)]
+    for changes, valid in mismatches:
+        (baseline / "run.json").write_text(json.dumps(meta | changes))
+        (baseline / "summary.json").write_text(json.dumps({"valid": valid}))
+        with pytest.raises(ValueError, match="full single-pod baseline"):
+            cli.main()
+    executor.assert_not_called()
+    (baseline / "run.json").write_text(json.dumps(meta))
+    (baseline / "summary.json").write_text(json.dumps({"valid": True}))
+    with pytest.raises(ConnectionError):
+        cli.main()
+    _, plans, _, budget = executor.call_args.args
+    assert budget is None and set(plans) == {config.APP}
+    plan = plans[config.APP]
+    assert plan.flags is None and plan.setting == "static"
+    assert plan.allocation == config.Allocation(30000, expected_mib * config.MI)
+    assert plan.extra["baseline_run_id"] == "first" and plan.extra["calibration"] == cal
+    assert plan.duration_s == 3600 and plan.service_s == .95
+    assert list(plan.schedule) == list(offsets)
+
+
+@pytest.mark.parametrize(("window", "policy", "size"), [
+    ("contention", "static", "65536"), ("single", "baseline", "65536"),
+    ("single", "tuned", "65536"), ("single", "static", "0")])
+def test_static_size_is_scoped_to_single_static(monkeypatch: pytest.MonkeyPatch, window: str, policy: str, size: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["vpaexp", "run", "--window", window, "--scenario", window, "--workload",
+                        "pagerank", "--policy", policy, "--static-memory-mib", size])
+    with pytest.raises(ValueError, match="--static-memory-mib"):
+        cli.main()
+
+
 @pytest.mark.parametrize("policy", ["static", "baseline"])
 @pytest.mark.parametrize("neighbor", [True, False])
 def test_contention_command_uses_stream_calibration_and_common_window(
@@ -47,7 +100,7 @@ def test_contention_command_uses_stream_calibration_and_common_window(
 ) -> None:
     args = argparse.Namespace(profile="full", results=tmp_path, workload="pagerank", scenario="contention",
                               window="contention", policy=policy, neighbor=neighbor, config=None, limit_s=None,
-                              budget_mib=6656, k=4, keep_every=1, trace="target")
+                              budget_mib=6656, k=4, keep_every=1, trace="target", static_memory_mib=None)
     workload = Workload.load(args.workload)
     for stream, mib in (("target", 900), ("neighbor", 1100)):
         destination = campaign.calibration_file(args, workload, stream)
@@ -84,3 +137,38 @@ def test_pilot_report_and_quarters_render_with_empty_intervals(tmp_path: Path) -
     summaries = metrics.as_json(run)["phases"]
     assert summaries["quarter_1"]["scheduled"] == summaries["whole"]["scheduled"]
     assert summaries["quarter_2"]["sent"] == 0
+
+
+def test_static_comparison_allows_only_single_pod_memory_difference(tmp_path: Path) -> None:
+    case = dict(profile="full", workload="matmul", window="single", scenario="single", trace="target",
+                ceiling_bytes=100000*config.MI, calibration={}, image_id="digest", schedule_hash="same")
+    runs = []
+    for setting, mib in (("default", 1000), ("static", 4000)):
+        path = write_run(tmp_path / setting, duration_s=3600, client=[],
+                         sampler=[(t, 0, m, 0, 0, 0) for t, m in [(0, 1), (10, 800), (3601, 900)]],
+                         meta=case | {"setting": setting, "allocation": {"cpu_millicores": 30000, "memory_bytes": mib*config.MI}})
+        (path / "client.csv").write_text("request_id,scheduled,sent,completed,status\n1,1000010,1000010,1000011,ok\n")
+        (path / "summary.json").write_text('{"valid": true}')
+        runs.append(load_run(path))
+    vpa, static = runs
+    expected = {"fixed_memory_bytes": 4000*config.MI, "observed_peak_bytes": 800*config.MI,
+                "headroom_at_observed_peak_bytes": 3200*config.MI}
+    assert metrics.as_json(static)["static_control"] == expected
+    for policy in ("default", "tuned"):
+        vpa.meta["setting"] = policy
+        for left, right in ((vpa, static), (static, vpa)):
+            report = paired(left, right)
+            assert report["common_successes"] == 1
+            assert report["static_control"] == expected | {"vpa_policy": policy,
+                "vpa_mean_applied_bytes": 1000*config.MI, "allocation_savings_pct": 75}
+    static.meta["allocation"]["cpu_millicores"] = 1000
+    with pytest.raises(ValueError, match="allocation"):
+        paired(vpa, static)
+    static.meta["allocation"]["cpu_millicores"] = 30000
+    static.meta["setting"] = "default"
+    with pytest.raises(ValueError, match="allocation"):
+        paired(vpa, static)
+    static.meta["setting"] = "static"
+    vpa.meta["scenario"] = static.meta["scenario"] = "contention"
+    with pytest.raises(ValueError, match="allocation"):
+        paired(vpa, static)

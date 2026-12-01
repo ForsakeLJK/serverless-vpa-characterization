@@ -10,7 +10,7 @@ This research is intended for submission to the 2027 IEEE International Symposiu
 |---|---|
 | RQ1. Which demand peaks does VPA observe, and how long do they influence its recommendation? | Align memory usage, samples available to the recommender, recommendation bounds and applied allocation across busy and quiet intervals. |
 | RQ2. How long does a memory resize take, and where does it stall? | Follow each recommendation through the pod patch and kubelet decision. |
-| RQ3. How does tuning change memory efficiency and service quality relative to accelerated baseline VPA? | Compare tuned and baseline VPA for each workload on the same arrival schedule, with the same payload and starting allocation. |
+| RQ3. How do baseline and tuned VPA compare with generous fixed memory, and what does tuning change? | Compare each VPA policy with the workload's static control on mean applied memory, p99 latency and failures. Compare tuned and baseline VPA at the same starting allocation. |
 | RQ4. How does one pod's memory allocation constrain another pod's resize and affect service in each? | Compare isolated target controls with two live, independently driven pods sharing a fixed memory budget. |
 
 Each distinct condition has one measured 60-minute replay. Comparisons describe the observed requests, resizes and allocations in that hour. The single-pod study uses one common arrival window for PageRank and matmul. The contention study uses its own window selected for overlapping demand from two functions.
@@ -36,7 +36,7 @@ Both images expose a request endpoint and a separate readiness endpoint. There i
 | SeBS PageRank | Generate a 100,000-vertex Barabási–Albert graph with seed 42 and compute PageRank. Use the existing Python 3.12 and igraph 0.11.4 handler from SeBS commit `089e5c6ccece0b4d9508e08eee80cf3527590c4f`. | Validate the SeBS result for the fixed input. Keep the warm parent and process per request. Remove the server's admission gate, including its fallback limit. |
 | AWARE-derived matmul | Generate two seeded square matrices inside the invocation and multiply them using Node.js and `mathjs@7.0.1`. Pin the runtime and kernel revision or checksum. | Return a small checksum checked against a reference for the chosen input. Dispatch synchronous multiplication to workers that can execute concurrently across cores. Warm the runtime before measurement, allow additional workers as requests arrive, and record their startup cost. |
 
-AWARE's original segment chooses a dimension from 25, 50, 75, 100 and 125, generates random operands and discards the product. For this study, fix the dimension, seed and number of products per request. Begin calibration at 125 × 125. Measure isolated warm end-to-end time, kernel time, CPU time, idle memory, and incremental memory under overlapping requests in the ARM container. Increase the dimension or number of products if worker dispatch and initialization dominate. Verify correct results under overlap and that multiple requests execute simultaneously. Record worker reuse, idle footprint and observed throttling. Freeze one payload and worker lifecycle for both VPA policies before comparison. The calibration establishes whether matmul is compute-bound on this machine.
+AWARE's original segment chooses a dimension from 25, 50, 75, 100 and 125, generates random operands and discards the product. For this study, fix the dimension, seed and number of products per request. Begin calibration at 125 × 125. Measure isolated warm end-to-end time, kernel time, CPU time, idle memory, and incremental memory under overlapping requests in the ARM container. Increase the dimension or number of products if worker dispatch and initialization dominate. Verify correct results under overlap and that multiple requests execute simultaneously. Record worker reuse, idle footprint and observed throttling. Freeze one payload and worker lifecycle for all three single-pod policies before comparison. The calibration establishes whether matmul is compute-bound on this machine.
 
 ## 4. Arrival windows and replay clock
 
@@ -53,6 +53,8 @@ Assign every scheduled arrival a stable request ID. Record its scheduled send, a
 ### 6.1 Initial memory allocation
 
 Size the pod during the ARM workload calibration. Use measured warm service time and the fixed arrival schedule to estimate peak overlap. Exercise that overlap briefly with ample memory at the 30-core quota and record the peak container footprint, including idle workers. Use that peak plus 15%, rounded up to whole MiB, as the workload's starting memory request and limit. Check that the sizing probe succeeds and freeze the value for both VPA policies. The probe supplies a starting allocation and adds no full-window comparison run.
+
+**Single-pod static control.** After each workload’s full accelerated baseline, inspect its memory usage, applied allocation and OOMs to choose a generous fixed memory request and limit. On arm01 the profile default is 65,536 MiB (64 GiB), with 522,957 MiB reported allocatable. Override the default per workload if the baseline warrants it. A baseline that reached its limit gives a lower bound on demand. Check that the chosen request fits the node’s available workload budget at run time. Replay the same full hour with a fresh pod, identical CPU, payload, warm-up and timeout, and no VPA object. This full replay supplies the no-VPA ablation without a separate burst probe. Record the baseline run ID, fixed size, observed peak usage and headroom at that peak. Report OOMs alongside headroom when judging whether the chosen size was generous. Section 6.5 defines the separate contention controls.
 
 ### 6.2 Accelerated VPA baseline
 
@@ -129,11 +131,11 @@ One command should select scenario, workload, window and policy. Store the resul
 
 | Measured stage | One-hour runs |
 |---|---:|
-| Single pod, two workloads × one shared window × two VPA policies | 4 |
+| Single pod, two workloads × one shared window × three policies (baseline VPA, static, tuned VPA) | 6 |
 | Contention, one run for each of the four conditions in section 6.5 | 4 |
-| **Core measured replay time** | **8 h** |
+| **Core measured replay time** | **10 h** |
 
-The four single-pod runs are PageRank baseline, PageRank tuned, matmul baseline and matmul tuned. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 8–12 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
+For each workload, run the accelerated baseline before its static control and tuning candidates. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 10–14 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
 
 ## 11. Pilot checks
 
@@ -143,4 +145,4 @@ Before the measured campaign, verify both workload profiles serve correct result
 
 For each workload, align offered load, successful throughput, request outcomes and p99 with memory usage, recommendation bounds and applied allocation. Mark OOMs and resize events. Show the recommendation-to-patch and patch-to-application delays for individual attempts. Pair whole-hour summaries with quarter counts so quiet intervals and gaps remain visible. For RQ4, show both pods and the shared budget on one time axis.
 
-Report observed differences in memory, latency and failed requests with their denominators. A request percentile describes the requests in that run. Each selected tuned result was chosen on the same case used to report it. The single-pod findings apply to these two inputs on one arrival pattern. The four history intervals bound the conclusions about memory aging.
+Report observed differences in memory, latency and failed requests with their denominators. For each single-pod VPA policy, report its time-weighted mean applied allocation and the percentage saved relative to the stated fixed static allocation. A request percentile describes the requests in that run. Each selected tuned result was chosen on the same case used to report it. The single-pod findings apply to these two inputs on one arrival pattern. The four history intervals bound the conclusions about memory aging.

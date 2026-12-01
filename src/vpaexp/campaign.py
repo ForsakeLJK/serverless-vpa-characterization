@@ -18,7 +18,7 @@ from vpaexp.cluster import Kubectl, Profile
 from vpaexp.records import Run, csv_rows, load_run
 from vpaexp.run import RunPlan, Setting, write_json
 from vpaexp.trace import CAMPAIGN_WINDOWS, Floats, load_arrivals, replay_schedule
-from vpaexp.workload import Workload
+from vpaexp.workload import Workload, tuning_observations
 
 
 def root_dir(args: argparse.Namespace) -> Path:
@@ -123,8 +123,11 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("use the window defined for the selected scenario")
     if args.scenario == "contention" and (workload.name != "pagerank" or args.policy == "tuned"):
         raise ValueError("contention requires PageRank and a static or baseline target")
-    if args.scenario == "single" and (args.neighbor or args.policy == "static"):
-        raise ValueError("the single-pod case requires baseline or tuned policy and an absent neighbor")
+    if args.scenario == "single" and args.neighbor:
+        raise ValueError("the single-pod case requires an absent neighbor")
+    single_static = args.scenario == "single" and args.policy == "static"
+    if args.static_memory_mib is not None and (not single_static or args.static_memory_mib <= 0):
+        raise ValueError("--static-memory-mib requires a positive size and the single-pod static policy")
     if args.policy == "tuned" and not args.config:
         raise ValueError("a tuned run needs --config with a reason and a [flags] table")
     tuning = tomllib.loads(Path(args.config).read_text()) if args.config else {}
@@ -145,10 +148,20 @@ def run(args: argparse.Namespace) -> None:
                 or cal["cpu_m"] != profile.generous.cpu_millicores):
             raise ValueError("calibration does not match the workload, schedule and quota")
         setting: Setting = "default" if stream == "neighbor" or args.policy == "baseline" else args.policy
+        memory = cal["memory_bytes"]
+        provenance = {}
+        if single_static:
+            memory = profile.generous.memory_bytes if args.static_memory_mib is None else args.static_memory_mib * config.MI
+            if duration == 3600:
+                case = {"calibration": cal, "trace": stream, "schedule_hash": cal["schedule_hash"]}
+                baselines = [path for path, meta in tuning_observations(root.parent, case) if meta["setting"] == "default"]
+                if not baselines:
+                    raise ValueError("run a full single-pod baseline with this workload and calibration before static")
+                provenance["baseline_run_id"] = baselines[-1].parent.name
         plans[config.APP if stream == "target" else rq4.NEIGHBOR] = plan_for(
             root / stream, args, profile, workload, stream, offsets[offsets < duration], duration,
-            cal["memory_bytes"], cal["service_s"], setting, tuning.get("flags"),
-            calibration=cal, scenario=args.scenario, neighbor=args.neighbor, tuning=tuning)
+            memory, cal["service_s"], setting, tuning.get("flags"),
+            calibration=cal, scenario=args.scenario, neighbor=args.neighbor, tuning=tuning, **provenance)
     rq4.execute_campaign(profile, plans, root, args.budget_mib * config.MI if args.scenario == "contention" else None)
     from vpaexp.campaign_report import analyze
     for plan in plans.values():
@@ -173,6 +186,8 @@ def register(sub: Any) -> None:
     p.add_argument("--scenario", choices=("single", "contention"), required=True)
     p.add_argument("--policy", choices=("baseline", "tuned", "static"), required=True)
     p.add_argument("--neighbor", action="store_true")
+    p.add_argument("--static-memory-mib", type=int,
+                   help="fixed memory request and limit for single-pod static only (default: profile generous memory)")
     p.add_argument("--config")
     p.add_argument("--budget-mib", type=int, default=6656)
     p.add_argument("--limit-s", type=float)

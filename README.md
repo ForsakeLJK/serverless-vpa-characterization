@@ -11,12 +11,20 @@ Each full-profile workload requests 30 cores. The prototype uses one core per po
 uv run vpaexp --profile full calibrate --workload pagerank --window single
 uv run vpaexp --profile full calibrate --workload matmul --window single
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy baseline
+uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy static
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy tuned --config tuning/candidate.toml
 ```
 
 The single-pod commands replay all 10,717 arrivals from trace day 4 in one hour at 24×.
-Recalibrate each workload for this schedule before running either policy. The contention window uses 4×,
+Calibrate each workload for this schedule before its baseline. Repeat the three run commands for matmul with its own tuning config. The contention window uses 4×,
 and the accelerated baseline uses 96× VPA memory history in both scenarios.
+
+After inspecting the workload’s full baseline, run the static control at a fixed request and limit.
+The default is the profile’s generous size (64 GiB on ARM, 4 GiB on the prototype). Set
+`--static-memory-mib MIB` on this command to choose another size. The measured static run records
+the latest valid full baseline ID for the same calibration and schedule in `run.json`. Its
+`summary.json` reports the fixed size, peak observed memory and headroom in bytes. The kernel
+high-water mark can include warm-up. Check OOM counts and sampler gaps alongside the observed peak.
 
 Create the candidate TOML after inspecting that workload’s baseline. Put the diagnosis in a top-level
 `reason` string and the changed settings in `[flags]`. Use `--limit-s 120` for a single-pod rehearsal with 207 scheduled requests. The first arrival is at 86.16 seconds.
@@ -44,6 +52,8 @@ during the pilot. Adjust the reservation and repeat the pilot if the evidence is
 
 ```sh
 uv run vpaexp select BASELINE/target CANDIDATE1/target CANDIDATE2/target
+uv run vpaexp compare BASELINE/target STATIC/target
+uv run vpaexp compare TUNED/target STATIC/target
 uv run vpaexp compare ISOLATED/target COLOCATED/target
 uv run vpaexp compare STATIC_TARGET/neighbor VPA_TARGET/neighbor
 git clone --branch vertical-pod-autoscaler-1.7.1 --depth 1 https://github.com/kubernetes/autoscaler.git

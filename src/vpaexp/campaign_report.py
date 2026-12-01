@@ -134,18 +134,24 @@ def history(args: argparse.Namespace) -> None:
                "oom_inputs_in_replay": False, "oom_events_in_observation": len(metrics.oom_kill_times(run))})
 
 
-def common_case(runs: list[Run]) -> None:
+def common_case(runs: list[Run], *, compare_static_memory: bool = False) -> None:
     for r in runs:
         if metrics.invalid_reason(r) or not json.loads((r.path / "summary.json").read_text())["valid"]:
             raise ValueError(f"incomplete observation {r.path}")
-    for key in ("profile", "workload", "window", "scenario", "trace", "allocation", "timeout_s",
+    for key in ("profile", "workload", "window", "scenario", "trace", "timeout_s",
                 "ceiling_bytes", "calibration", "image_id", "schedule_hash", "replay_duration_s"):
         if any(r.meta[key] != runs[0].meta[key] for r in runs[1:]):
             raise ValueError(f"incompatible observations: {key}")
+    for r in runs[1:]:
+        if r.initial.cpu_millicores != runs[0].initial.cpu_millicores or (
+                not compare_static_memory and r.initial.memory_bytes != runs[0].initial.memory_bytes):
+            raise ValueError("incompatible observations: allocation")
 
 
 def paired(left: Run, right: Run) -> dict[str, Any]:
-    common_case([left, right])
+    settings = {left.setting, right.setting}
+    static_control = left.meta["scenario"] == "single" and settings in ({"static", "default"}, {"static", "tuned"})
+    common_case([left, right], compare_static_memory=static_control)
     def successful(run: Run) -> dict[str, float]:
         return {r["request_id"]: float(r["completed"])-float(r["scheduled"])
                 for r in csv_rows(run.path / "client.csv") if r["status"] == "ok"}
@@ -154,9 +160,19 @@ def paired(left: Run, right: Run) -> dict[str, Any]:
     summaries = [metrics.summarize(r) for r in (left, right)]
     delta = {key: summaries[1]["whole"][key] - summaries[0]["whole"][key]
              for key in ("alloc_mem_bytes", "p99_s", "timeout", "error", "throughput_rps")}
-    return {"change_right_minus_left": delta, "runs": [str(left.path), str(right.path)], "common_successes": len(ids),
-            "common_p99_s": [float(np.percentile([side[i] for i in ids], 99)) if ids else None for side in (a, b)],
-            "phases": summaries}
+    report: dict[str, Any] = {
+        "change_right_minus_left": delta, "runs": [str(left.path), str(right.path)], "common_successes": len(ids),
+        "common_p99_s": [float(np.percentile([side[i] for i in ids], 99)) if ids else None for side in (a, b)],
+        "phases": summaries,
+    }
+    if static_control:
+        static, vpa, vpa_summary = (left, right, summaries[1]) if left.setting == "static" else (right, left, summaries[0])
+        mean = vpa_summary["whole"]["alloc_mem_bytes"]
+        report["static_control"] = {
+            **metrics.static_memory(static), "vpa_policy": vpa.setting, "vpa_mean_applied_bytes": mean,
+            "allocation_savings_pct": 100 * (1 - mean / static.initial.memory_bytes),
+        }
+    return report
 
 
 def select(args: argparse.Namespace) -> None:

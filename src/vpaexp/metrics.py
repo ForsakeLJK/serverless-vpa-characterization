@@ -177,6 +177,16 @@ def measured_peaks(run: Run) -> Peaks:
     return Peaks(concurrency, memory)
 
 
+def static_memory(run: Run) -> dict[str, int | None]:
+    """Container high-water mark observed during replay; memory.peak includes warm-up."""
+    s = run.samples
+    during = (s.t >= run.t0) & (s.t <= run.t0 + run.duration_s)
+    peak = int(np.maximum(s.memory_bytes[during], s.memory_peak_bytes[during]).max()) if during.any() else None
+    limit = run.initial.memory_bytes
+    return {"fixed_memory_bytes": limit, "observed_peak_bytes": peak,
+            "headroom_at_observed_peak_bytes": limit - peak if peak is not None else None}
+
+
 def payload_cost(run: Run, lead_in_s: float) -> PayloadCost:
     """Section 13: the payload's cost, from a run of spaced single requests after an idle lead-in."""
     c, s = run.client, run.samples
@@ -222,7 +232,7 @@ def aggregate(summaries: list[Summary]) -> dict[str, dict[str, float]]:
 
 def as_json(run: Run) -> dict[str, Any]:
     reason = invalid_reason(run)
-    return {
+    report: dict[str, Any] = {
         "setting": run.setting,
         "window": run.window,
         "rep": run.meta.get("rep"),
@@ -243,3 +253,6 @@ def as_json(run: Run) -> dict[str, Any]:
             for r in run.resizes
         ],
     }
+    if run.meta.get("scenario") == "single" and run.setting == "static":
+        report["static_control"] = static_memory(run)
+    return report
