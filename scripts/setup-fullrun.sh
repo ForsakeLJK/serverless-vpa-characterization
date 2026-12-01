@@ -87,7 +87,8 @@ if ! command -v nerdctl >/dev/null; then
   echo "and re-run this script from 'install-components' on: scripts/install-components.sh $CTX"
   exit 1
 fi
-sudo nerdctl --namespace k8s.io build -t vpaexp-function:1 function/
+sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:2 function/
+sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:1 function/matmul/
 
 scripts/install-components.sh "$CTX"
 

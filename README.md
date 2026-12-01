@@ -1,5 +1,61 @@
 # Kubernetes VPA Characterization on Serverless Functions 
 
+## One-hour ARM campaign
+
+Run from the repository root with `uv sync`. The current protocol is in [the specification](docs/spec.md).
+The setup scripts build PageRank, its cgroup sampler, and the Node.js matmul image. On an existing cluster rebuild those images
+and install the audit policy before collecting data. Set the reachable NodePort host in the corresponding cluster TOML.
+Each full-profile workload requests 30 cores. The prototype uses one core per pod.
+
+```sh
+uv run vpaexp --profile full calibrate --workload pagerank --window single
+uv run vpaexp --profile full calibrate --workload matmul --window single
+uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy baseline
+uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy tuned --config tuning/candidate.toml
+```
+
+Create the candidate TOML after inspecting that workload’s baseline. Put the diagnosis in a top-level
+`reason` string and the changed settings in `[flags]`. Use `--limit-s 60` for a short rehearsal.
+Calibrate on a node with ample memory. Check isolated service, kernel time, process CPU time, worker reuse,
+dispatch, overlap and throttling in the retained probe directories. Matmul retains idle workers until pod replacement.
+Its process CPU time covers all threads and should be interpreted per invocation only in the isolated probe.
+Adjust the payload and independent reference checksum in its workload TOML and repeat calibration if dispatch dominates.
+The run checks the calibration identity, schedule, CPU quota and deployed image digest.
+
+For contention calibrate PageRank twice with `--window contention`, once per `--stream target` and
+`--stream neighbor`. On the ARM node, inspect `scripts/rq4-budget.sh plan 6656` and use
+`scripts/rq4-budget.sh apply 6656` between runs to set the candidate budget. Restore the original
+reservation with `scripts/rq4-budget.sh restore` before recalibrating. The runner checks actual capacity
+in every condition. For each of `--policy static` and `--policy baseline`, run once with the neighbor
+absent and once with `--neighbor`.
+
+```sh
+uv run vpaexp --profile full run --scenario contention --window contention --workload pagerank --policy baseline --neighbor --budget-mib 6656
+```
+
+Each observation lives in a unique directory below `results/<profile>/campaign/<workload>/runs`. The
+`target` and optional `neighbor` subdirectories contain schedules, manifests, placement, raw measurements,
+quarter summaries and plots. Inspect `contention.json` with the raw decisions and shared headroom plot
+during the pilot. Adjust the reservation and repeat the pilot if the evidence is absent.
+
+```sh
+uv run vpaexp select BASELINE/target CANDIDATE1/target CANDIDATE2/target
+uv run vpaexp compare ISOLATED/target COLOCATED/target
+uv run vpaexp compare STATIC_TARGET/neighbor VPA_TARGET/neighbor
+git clone --branch vertical-pod-autoscaler-1.7.1 --depth 1 https://github.com/kubernetes/autoscaler.git
+uv run vpaexp history-check BASELINE/target --upstream ./autoscaler
+```
+
+The history check runs the pinned Go recommender on the recorded distinct Metrics API samples and writes
+the target sequences. Interval peaks in `pilot.json` are reconstructed from the available sample stream.
+Use the OOM, restart and gap records when comparing those targets to live recommendations. Each selected
+tuning candidate is its own measured observation. Use one full replay per condition.
+
+## Historical PageRank campaign
+
+The material below documents the earlier long-window experiment. Its run command is now `legacy-run`.
+
+
 The current experiment compares fixed memory allocation with two configurations of the Kubernetes Vertical Pod Autoscaler (VPA) under the same [Azure Functions](https://github.com/Azure/AzurePublicDataset/blob/master/AzureFunctionsInvocationTrace2021.md) arrival trace, with PageRank function selected from [SeBS benchmark](https://github.com/spcl/serverless-benchmarks). Follow steps 1 through 4 to reproduce the results. With the archived runs, start at step 4. Steps 5 through 7 extend the comparison to three repetitions per setting on two trace windows.
 
 Run commands from the repository root. Run each replay on an idle node and wait for it to finish before starting the next.

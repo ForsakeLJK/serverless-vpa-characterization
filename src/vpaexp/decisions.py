@@ -63,7 +63,7 @@ def select_tuned(iterations: dict[str, Summary], static: list[Summary]) -> Selec
         close = [c for c in eligible if c.alloc_mem_bytes <= (1 + MEMORY_TIE) * lowest]
         chosen = min(close, key=lambda c: (c.oom_kills, c.alloc_mem_bytes))
     else:
-        chosen = min(candidates, key=lambda c: (c.failed_rate, c.p99_s))
+        chosen = min(candidates, key=lambda c: (iterations[c.name].get("timeout", 0) + iterations[c.name].get("error", 0), c.failed_rate, c.p99_s))
     return Selection(chosen, bool(eligible), static_p99_s, static_failed_rate, candidates)
 
 

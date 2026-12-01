@@ -35,6 +35,12 @@ def days(name: str, first_day: int, count: int) -> Slice:
 WINDOWS = {"A": days("A", 2, 4), "B": days("B", 9, 4)}
 
 
+CAMPAIGN_WINDOWS = {
+    "single": Slice("single", 4 * DAY_S, 4 * 3600),
+    "contention": Slice("contention", 2 * DAY_S + 16 * 3600, 4 * 3600),
+}
+
+
 def extract_arrivals(trace_path: Path, func_prefix: str = FUNC_PREFIX) -> Floats:
     """Sorted arrival times (end_timestamp - duration) of the function whose id starts with func_prefix."""
     out: list[float] = []

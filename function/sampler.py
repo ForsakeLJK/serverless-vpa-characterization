@@ -11,7 +11,7 @@ import os
 import sys
 import time
 
-HEADER = "t,usage_usec,nr_periods,nr_throttled,throttled_usec,memory_current,memory_peak,oom_kill"
+HEADER = "t,usage_usec,nr_periods,nr_throttled,throttled_usec,memory_current,memory_peak,oom_kill,container"
 
 
 def find_cgroup(root: str, container_id: str) -> str:
@@ -56,7 +56,7 @@ def sample(cgroup: str) -> str:
     peak = _value(os.path.join(cgroup, "memory.peak"))
     return (
         f"{time.time():.3f},{cpu['usage_usec']},{cpu.get('nr_periods', 0)},{cpu.get('nr_throttled', 0)},"
-        f"{cpu.get('throttled_usec', 0)},{current},{peak},{events.get('oom_kill', 0)}"
+        f"{cpu.get('throttled_usec', 0)},{current},{peak},{events.get('oom_kill', 0)},{os.path.basename(cgroup)}"
     )
 
 

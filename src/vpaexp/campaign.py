@@ -1,0 +1,165 @@
+"""One-hour campaign entry points. Run and calibration use the same deployment path."""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import time
+import tomllib
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from vpaexp import config, figures, metrics, rq4, sizing
+from vpaexp.cluster import Kubectl, Profile
+from vpaexp.records import Run, load_run
+from vpaexp.run import RunPlan, Setting, write_json
+from vpaexp.trace import CAMPAIGN_WINDOWS, Floats, K, load_arrivals, replay_schedule
+from vpaexp.workload import Workload
+
+
+def csv_rows(path: Path) -> list[dict[str, str]]:
+    with path.open() as file:
+        return list(csv.DictReader(file))
+
+
+def root_dir(args: argparse.Namespace) -> Path:
+    return Path(args.results) / str(args.profile) / "campaign" / str(args.workload)
+
+
+def run_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
+
+
+def schedule(window: str, stream: str) -> Floats:
+    filename = "arrivals.txt.gz" if stream == "target" else "neighbor-arrivals.txt.gz"
+    return replay_schedule(load_arrivals(Path("data") / filename), CAMPAIGN_WINDOWS[window])
+
+
+def fingerprint(offsets: Floats) -> str:
+    return hashlib.sha256(offsets.astype("<f8").tobytes()).hexdigest()
+
+
+def calibration_file(args: argparse.Namespace, workload: Workload, stream: str) -> Path:
+    return root_dir(args) / "calibration" / workload.calibration_key(args.profile) / f"{args.window}-{stream}.json"
+
+
+def plan_for(folder: Path, args: argparse.Namespace, profile: Profile, workload: Workload, stream: str,
+             offsets: Floats, duration: float, memory: int, service: float, setting: Setting,
+             overrides: dict[str, str] | None = None, **extra: Any) -> RunPlan:
+    flags = config.campaign_flags(overrides) if setting in ("default", "tuned") else None
+    return RunPlan(folder, setting, args.window, 1, K, offsets, duration,
+                   config.Allocation(profile.generous.cpu_millicores, memory), 0, flags, service,
+                   workload=workload, extra={"trace": stream, "schedule_hash": fingerprint(offsets), **extra})
+
+
+def calibrate(args: argparse.Namespace) -> None:
+    workload = Workload.load(args.workload)
+    profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
+    stream = args.stream
+    if stream == "neighbor" and args.window != "contention":
+        raise ValueError("the neighbor uses the contention window")
+    root = root_dir(args) / "probes" / run_id()
+    destination = calibration_file(args, workload, stream)
+    offsets = schedule(args.window, stream)
+    def probe(name: str, sends: Floats, duration: float) -> Run:
+        folder = root / name
+        plan = plan_for(folder / "target", args, profile, workload, stream, sends, duration,
+                        profile.generous.memory_bytes, 12, "generous")
+        rq4.execute_rq4(profile, {config.APP: plan}, folder, ample=True)
+        return load_run(plan.out_dir)
+
+    isolated = probe("isolated", np.arange(10., 70., 3.), 72.)
+    if np.any(isolated.client.completed[:-1] >= isolated.client.sent[1:]):
+        raise ValueError("calibration requests overlapped; increase the isolation spacing")
+    cost = metrics.payload_cost(isolated, 10)
+    overlap = sizing.offline_demand(offsets, cost).peaks.concurrency
+    measured = probe("overlap", np.full(overlap, 5.), 10.)
+    peaks = metrics.measured_peaks(measured)
+    rows = csv_rows(measured.path / "client.csv")
+    active = max(int(row["active"]) for row in rows)
+    if overlap > 1 and active < 2:
+        raise ValueError("overlap probe did not observe concurrent execution")
+    if measured.meta["image_id"] != isolated.meta["image_id"]:
+        raise ValueError("image digest changed during calibration")
+    record = {"key": workload.calibration_key(profile.name), "workload": asdict(workload),
+              "profile": profile.name, "image_id": isolated.meta["image_id"], "cpu_m": profile.generous.cpu_millicores,
+              "window": args.window, "stream": stream, "schedule_hash": fingerprint(offsets),
+              "probe": str(root), "service_s": cost.service_s, "idle_bytes": cost.baseline_mem_bytes,
+              "peak_bytes": peaks.memory_bytes, "increment_bytes": peaks.memory_bytes - cost.baseline_mem_bytes,
+              "peak_overlap": overlap, "observed_active": active,
+              "memory_bytes": sizing.sizing_from_peaks(peaks).memory_bytes,
+              "median_kernel_s": float(np.median([float(r["kernel_s"]) for r in csv_rows(isolated.path / "client.csv")])),
+              "overlap_summary": metrics.summarize(measured)["whole"]}
+    write_json(destination, record)
+
+
+def run(args: argparse.Namespace) -> None:
+    profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
+    workload = Workload.load(args.workload)
+    if args.window != args.scenario:
+        raise ValueError("use the window defined for the selected scenario")
+    if args.scenario == "contention" and (workload.name != "pagerank" or args.policy == "tuned"):
+        raise ValueError("contention requires PageRank and a static or baseline target")
+    if args.scenario == "single" and (args.neighbor or args.policy == "static"):
+        raise ValueError("the single-pod case requires baseline or tuned policy and an absent neighbor")
+    if args.policy == "tuned" and not args.config:
+        raise ValueError("a tuned run needs --config with a reason and a [flags] table")
+    tuning = tomllib.loads(Path(args.config).read_text()) if args.config else {}
+    if args.config and (args.policy != "tuned" or not tuning.get("reason") or not tuning.get("flags")):
+        raise ValueError("tuning requires a reason and at least one declared flag")
+    duration = args.limit_s if args.limit_s is not None else 3600.
+    if not 0 < duration <= 3600:
+        raise ValueError("duration must be in (0, 3600]")
+    root = root_dir(args) / "runs" / run_id()
+    plans = {}
+    for stream in (["target", "neighbor"] if args.neighbor else ["target"]):
+        cal = json.loads(calibration_file(args, workload, stream).read_text())
+        offsets = schedule(args.window, stream)
+        if (cal["key"] != workload.calibration_key(profile.name) or cal["schedule_hash"] != fingerprint(offsets)
+                or cal["cpu_m"] != profile.generous.cpu_millicores):
+            raise ValueError("calibration does not match the workload, schedule and quota")
+        setting: Setting = "default" if stream == "neighbor" or args.policy == "baseline" else args.policy
+        plans[config.APP if stream == "target" else rq4.NEIGHBOR] = plan_for(
+            root / stream, args, profile, workload, stream, offsets[offsets < duration], duration,
+            cal["memory_bytes"], cal["service_s"], setting, tuning.get("flags"),
+            calibration=cal, scenario=args.scenario, neighbor=args.neighbor, tuning=tuning)
+    rq4.execute_rq4(profile, plans, root, args.scenario == "single", args.budget_mib * config.MI)
+    from vpaexp.campaign_report import analyze
+    for plan in plans.values():
+        observation = load_run(plan.out_dir)
+        figures.run_figures(observation, plan.out_dir / "figures")
+        analyze(observation)
+    if args.scenario == "contention":
+        from vpaexp.campaign_report import contention
+        contention(root)
+
+
+def register(sub: Any) -> None:
+    def common(name: str, fn: Any) -> Any:
+        p = sub.add_parser(name)
+        p.set_defaults(fn=fn)
+        p.add_argument("--workload", choices=sorted(f.stem for f in Path("workloads").glob("*.toml")), required=True)
+        p.add_argument("--window", choices=sorted(CAMPAIGN_WINDOWS), required=True)
+        return p
+    p = common("calibrate", calibrate)
+    p.add_argument("--stream", choices=("target", "neighbor"), default="target")
+    p = common("run", run)
+    p.add_argument("--scenario", choices=("single", "contention"), required=True)
+    p.add_argument("--policy", choices=("baseline", "tuned", "static"), required=True)
+    p.add_argument("--neighbor", action="store_true")
+    p.add_argument("--config")
+    p.add_argument("--budget-mib", type=int, default=6656)
+    p.add_argument("--limit-s", type=float)
+    p = sub.add_parser("rq4-budget")
+    p.add_argument("--budget-mib", type=int, default=6656)
+    p.set_defaults(fn=budget_plan)
+
+
+def budget_plan(args: argparse.Namespace) -> None:
+    profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
+    print(json.dumps(rq4.reservation_plan(Kubectl(profile.context, profile.namespace), args.budget_mib * config.MI)))

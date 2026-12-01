@@ -57,3 +57,12 @@ def test_windows_match_the_invocation_counts_in_the_spec() -> None:
     # spec section 4: replayed peak minute, window A = 8.1 rps
     per_min = np.bincount((a // 15).astype(int))  # one trace minute = 15s replayed
     assert per_min.max() == 122
+
+
+def test_campaign_replay_quarters_share_the_original_clock() -> None:
+    from vpaexp.trace import CAMPAIGN_WINDOWS
+    single = replay_schedule(load_arrivals(DATA), CAMPAIGN_WINDOWS["single"])
+    assert np.bincount((single // 900).astype(int)).tolist() == [477, 1226, 761, 19]
+    paired = CAMPAIGN_WINDOWS["contention"]
+    assert len(replay_schedule(load_arrivals(DATA), paired)) == 10411
+    assert len(replay_schedule(load_arrivals(DATA.with_name("neighbor-arrivals.txt.gz")), paired)) == 11464

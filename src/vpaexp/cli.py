@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from vpaexp import config, decisions, figures, metrics, sizing
+from vpaexp import campaign, config, decisions, figures, metrics, sizing
 from vpaexp.cluster import Profile
 from vpaexp.config import Allocation
 from vpaexp.records import Run, load_run
@@ -415,7 +415,7 @@ def main() -> None:
     how.add_argument("--full-profile", action="store_true", help="run a full 24h profiling replay instead")
     how.add_argument("--write-unvalidated", action="store_true", help="save the calculation alone (smoke tests)")
 
-    c = command("run", cmd_run, "one run: a setting, a window, a repetition")
+    c = command("legacy-run", cmd_run, "one run: a setting, a window, a repetition")
     c.add_argument("--setting", choices=SETTINGS, required=True)
     c.add_argument("--window", choices=sorted(WINDOWS), required=True)
     c.add_argument("--rep", type=int, default=1)
@@ -440,6 +440,9 @@ def main() -> None:
     c.add_argument("--log", default="tuning/log.toml")
     c.add_argument("--out", default="tuning/fig9-tuning-log.png")
 
+    campaign.register(sub)
+    from vpaexp.campaign_report import register
+    register(sub)
     args = p.parse_args()
     args.fn(args)
 

@@ -26,6 +26,11 @@ class Restart:
 def phases(run: Run) -> dict[str, tuple[float, float]]:
     """Phase name to (start, end) in seconds from replay start."""
     out = {"whole": (0.0, run.duration_s)}
+    if run.meta.get("campaign"):
+        for i in range(4):
+            if 900 * i < run.duration_s:
+                out[f"quarter_{i+1}"] = (900 * i, min(900 * (i+1), run.duration_s))
+        return out
     boundary = run.meta.get("phase_boundary_s")
     if boundary is not None and boundary < run.duration_s:
         out["first_day"] = (0.0, float(boundary))
@@ -37,7 +42,7 @@ def allocation_steps(run: Run) -> tuple[Floats, Floats]:
     """The memory allocation in force over time, as step-change times and bytes."""
     times, mem = [-np.inf], [run.initial.memory_bytes]
     for p in run.pods:
-        current = p.status or p.spec
+        current = p.status
         if current is not None and current.memory_bytes != mem[-1]:
             times.append(p.t)
             mem.append(current.memory_bytes)
@@ -63,7 +68,7 @@ def memory_utilization(run: Run) -> Floats:
 def latencies(run: Run) -> tuple[Floats, Floats]:
     """(scheduled time, latency) of every request that is not an error; timeouts count at the timeout value."""
     c = run.client
-    keep = c.status != "error"
+    keep = np.isin(c.status, ["ok", "timeout"])
     latency = np.where(c.status == "timeout", run.timeout_s, c.completed - c.scheduled)
     return c.scheduled[keep], latency[keep]
 
@@ -110,15 +115,21 @@ def _summarize(run: Run, a: float, b: float) -> Summary:
 
     in_phase = (c.scheduled >= a) & (c.scheduled < b)
     status = c.status[in_phase]
+    out["scheduled"] = len(status)
+    status = status[status != "unsent"]
     n = len(status)
+    out["sent"] = n
+    for value in ("ok", "timeout", "error"):
+        out[value] = int(np.sum(status == value))
+    out["ok_rate"] = out["ok"] / n if n else float("nan")
     when, latency = latencies(run)
     latency = latency[(when >= a) & (when < b)]
     out["requests"] = n
     out["p50_s"] = float(np.percentile(latency, 50)) if len(latency) else float("nan")
     out["p99_s"] = float(np.percentile(latency, 99)) if len(latency) else float("nan")
     out["throughput_rps"] = float(np.sum(status == "ok")) / (b - a)
-    out["timeout_rate"] = float(np.sum(status == "timeout")) / n if n else 0.0
-    out["error_rate"] = float(np.sum(status == "error")) / n if n else 0.0
+    out["timeout_rate"] = float(np.sum(status == "timeout")) / n if n else float("nan")
+    out["error_rate"] = float(np.sum(status == "error")) / n if n else float("nan")
 
     times, mem = allocation_steps(run)
     out["alloc_mem_bytes"] = _step_mean(times, mem, a, b)

@@ -115,7 +115,7 @@ def test_function_pod_is_guaranteed_and_never_restarts_on_resize() -> None:
         {"resourceName": "cpu", "restartPolicy": "NotRequired"},
         {"resourceName": "memory", "restartPolicy": "NotRequired"},
     ]
-    assert {"name": "CONCURRENCY_CAP", "value": "68"} in c["env"]
+    assert all(e["name"] != "CONCURRENCY_CAP" for e in c.get("env", []))
 
 
 def test_vpa_object_resizes_memory_only_in_place_and_keeps_requests_equal_to_limits() -> None:
@@ -126,3 +126,12 @@ def test_vpa_object_resizes_memory_only_in_place_and_keeps_requests_equal_to_lim
     assert policy["controlledValues"] == "RequestsAndLimits"
     assert policy["controlledResources"] == ["memory"]
     assert policy["maxAllowed"] == {"memory": "204800Mi"}
+
+
+def test_campaign_history_and_controller_clocks_are_independent() -> None:
+    from vpaexp.config import campaign_flags
+    flags = campaign_flags()
+    for key in ("memory-aggregation-interval", "memory-histogram-decay-half-life", "confidence-interval-memory"):
+        assert flags.recommender[key] == "15m0s"
+    assert flags.updater == vpa_flags(4).updater
+    assert flags.recommender["recommender-interval"] == "15s"

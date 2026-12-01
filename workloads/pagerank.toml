@@ -1,0 +1,7 @@
+image = "vpaexp-pagerank:2"
+runtime = "python:3.12 / igraph:0.11.4"
+source = "SeBS@089e5c6ccece0b4d9508e08eee80cf3527590c4f"
+expected_result = 0.00033384438552589015
+[payload]
+size = 100000
+seed = 42

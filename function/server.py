@@ -1,9 +1,7 @@
 """HTTP wrapper around the SeBS function (spec section 3). Standard library only.
 
 One process per request, forked from a parent that has already imported the function
-and its dependencies, so every invocation is warm. At most CONCURRENCY_CAP requests run
-at once; further connections wait in the parent's queue. The parent is single-threaded,
-which keeps fork() safe.
+and its dependencies, so every invocation is warm. The parent is single-threaded.
 
 POST / on PORT        body: the SeBS event as JSON; response: the handler's return value.
 GET  / on HEALTH_PORT answered by the parent without forking (readiness probe).
@@ -18,6 +16,7 @@ import os
 import selectors
 import signal
 import socket
+import time
 from typing import Any, Callable
 
 Handler = Callable[[dict[str, Any]], Any]
@@ -59,12 +58,16 @@ def _respond(conn: socket.socket, status: str, body: bytes) -> None:
     conn.sendall(head.encode() + body)
 
 
-def _serve_one(conn: socket.socket, handler: Handler) -> None:
+def _serve_one(conn: socket.socket, handler: Handler, accepted: float, active: int, created: int) -> None:
     """Runs in the forked child."""
     conn.setblocking(True)
     try:
         event = json.loads(_read_request(conn))
-        body = json.dumps(handler(event)).encode()
+        start = time.monotonic()
+        cpu = time.process_time()
+        result = handler(event)
+        body = json.dumps(dict(result, kernel_s=time.monotonic()-start, cpu_s=time.process_time()-cpu,
+                               dispatch_s=start-accepted, active=active, created=created, reused=False)).encode()
         _respond(conn, "200 OK", body)
     except ConnectionError:
         pass
@@ -85,7 +88,7 @@ def _answer_health(conn: socket.socket) -> None:
         conn.close()
 
 
-def serve(handler: Handler, port: int, health_port: int, cap: int) -> None:
+def serve(handler: Handler, port: int, health_port: int) -> None:
     function_sock, health_sock = _listen(port), _listen(health_port)
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
@@ -97,8 +100,8 @@ def serve(handler: Handler, port: int, health_port: int, cap: int) -> None:
     for fileobj in (function_sock, health_sock, wake_r):
         sel.register(fileobj, selectors.EVENT_READ)
 
-    waiting: collections.deque[socket.socket] = collections.deque()
-    running = 0
+    waiting: collections.deque[tuple[socket.socket, float]] = collections.deque()
+    running = created = 0
     while True:
         for key, _ in sel.select(timeout=1.0):
             if key.fileobj is wake_r:
@@ -116,7 +119,7 @@ def serve(handler: Handler, port: int, health_port: int, cap: int) -> None:
                 if listener is health_sock:
                     _answer_health(conn)
                 else:
-                    waiting.append(conn)
+                    waiting.append((conn, time.monotonic()))
 
         while running:
             try:
@@ -128,8 +131,9 @@ def serve(handler: Handler, port: int, health_port: int, cap: int) -> None:
                 break
             running -= 1
 
-        while waiting and running < cap:
-            conn = waiting.popleft()
+        while waiting:
+            conn, accepted = waiting.popleft()
+            created += 1
             pid = os.fork()
             if pid == 0:
                 signal.set_wakeup_fd(-1)
@@ -137,7 +141,7 @@ def serve(handler: Handler, port: int, health_port: int, cap: int) -> None:
                 function_sock.close()
                 health_sock.close()
                 try:
-                    _serve_one(conn, handler)
+                    _serve_one(conn, handler, accepted, running + 1, created)
                 finally:
                     os._exit(0)
             conn.close()
@@ -150,5 +154,4 @@ if __name__ == "__main__":
         module.handler,
         port=int(os.environ.get("PORT", "8080")),
         health_port=int(os.environ.get("HEALTH_PORT", "8081")),
-        cap=int(os.environ.get("CONCURRENCY_CAP", "64")),
     )
