@@ -59,6 +59,24 @@ def workload_budget(state: dict[str, Any]) -> int:
     return int(state["allocatable_memory"] - state["allocated_memory"] - SAMPLER_MEMORY)
 
 
+def preflight_capacity(kc: Kubectl, ample: bool) -> dict[str, Any]:
+    """Allow the old VPA pods' requests to drain after a component rollout."""
+    deadline = time.monotonic() + 90
+    state = capacity(kc)
+    while not ample and workload_budget(state) != BUDGET:
+        if time.monotonic() >= deadline:
+            node = state["node"]
+            raise ValueError(
+                f"effective workload budget is {workload_budget(state) / MI:g} MiB; expected 6656 MiB "
+                f"after waiting for rollout accounting. Allocatable {state['allocatable_memory'] / MI:g} MiB, "
+                f"pod requests {state['allocated_memory'] / MI:g} MiB, samplers {SAMPLER_MEMORY / MI:g} MiB. "
+                f"Check scripts/rq4-budget.sh plan and kubectl describe node {node}."
+            )
+        time.sleep(3)
+        state = capacity(kc)
+    return state
+
+
 def reservation_plan(kc: Kubectl) -> dict[str, Any]:
     if kc.json("get", "pods", "-l", "app in (function,function-neighbor,sampler)")["items"]:
         raise ValueError("finish the active experiment and remove its function and sampler pods first")
@@ -125,11 +143,11 @@ def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: 
     # A previous interrupted paired run can have left a second Deployment on the node.
     remove_workloads(kc, [NEIGHBOR])
     clean_state(kc, config.vpa_flags(4))
-    before = capacity(kc)
+    before = preflight_capacity(kc, ample)
     budget = workload_budget(before)
     if before["allocatable_cpu_m"] - before["allocated_cpu_m"] < len(plans) * (CPU_M + 50):
         raise ValueError("insufficient allocatable CPU for 30 CPU per function plus samplers")
-    if (not ample and budget != BUDGET) or (ample and budget <= 7448 * MI):
+    if ample and budget <= 7448 * MI:
         raise ValueError(f"effective workload budget is {budget / MI:g} MiB; check rq4-budget and the selected mode")
     startup = sum(p.allocation.memory_bytes for p in plans.values())
     if startup > budget:

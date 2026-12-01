@@ -300,10 +300,14 @@ def cmd_rq4(args: argparse.Namespace) -> None:
         stream = exp if trace == "target" else Experiment(argparse.Namespace(**(vars(args) | {"trace": trace})))
         size = _load_sizing(stream, "A")
         schedule = stream.schedule(WINDOWS["A"])
+        selected = schedule[schedule < duration]
+        if not len(selected):
+            sys.exit(f"No {trace} requests in the first {duration:g}s. "
+                     f"The first arrives at {schedule[0]:.2f}s; increase --limit-s.")
         setting: Setting = args.setting if trace == "target" else "default"
         plans[app] = stream.plan(WINDOWS["A"], root / trace, setting,
                                  Allocation(rq4.CPU_M, size.memory_bytes), size.concurrency_cap,
-                                 _flags(setting, None, K), schedule=schedule[schedule < duration],
+                                 _flags(setting, None, K), schedule=selected,
                                  duration_s=duration, rep=args.rep, phase_boundary_s=DAY_S / K,
                                  extra={"condition": condition})
     rq4.execute_rq4(exp.profile, plans, root, args.ample_memory)

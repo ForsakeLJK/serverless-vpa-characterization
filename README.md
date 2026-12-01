@@ -121,10 +121,10 @@ uv run vpaexp --profile full --k 96 --keep-every 4 report --window A
 
 Use the checkout and `--results` root containing the measured payload cost and both window A sizing files. The examples use `results-window-a/full/`. Run sequentially on the dedicated node. Each function requests and is limited to 30 CPUs. The target and neighbor use separate Services (NodePorts 30080 and 30081), VPA objects and cgroup samplers. The target alone also uses 30 CPUs in RQ4.
 
-First run a ten-minute pilot with the original node memory configuration. It resets the prior experiment, checks the available CPU, replays both traces from a common clock and removes the experiment pods when finished.
+First run a 15-minute pilot with the original node memory configuration. The first neighbor request arrives at 814.81 s. By 900 s, the target has 2,213 scheduled requests and the neighbor has 111. It resets the prior experiment, checks the available CPU, replays both traces from a common clock and removes the experiment pods when finished.
 
 ```bash
-uv run vpaexp --profile full --results results-window-a rq4 --ample-memory --limit-s 600
+uv run vpaexp --profile full --results results-window-a rq4 --ample-memory --limit-s 900
 ```
 
 On the kubeadm node, inspect the proposed reservation and apply it between runs. The helper uses the full profile's kubectl context, `sudo`, `flock` and the system Python's PyYAML (`python3-yaml` on Ubuntu). It backs up `/var/lib/kubelet/config.yaml`, changes `systemReserved.memory`, and restarts kubelet. For this request-capacity experiment it sets `enforceNodeAllocatable: [none]` so the reservation affects advertised allocatable without imposing a small aggregate physical memory limit on the control plane. Individual container limits remain enforced. The helper verifies the live capacity and restores the configuration if verification fails.
@@ -132,7 +132,7 @@ On the kubeadm node, inspect the proposed reservation and apply it between runs.
 ```bash
 scripts/rq4-budget.sh plan
 scripts/rq4-budget.sh apply
-uv run vpaexp --profile full --results results-window-a rq4 --limit-s 600
+uv run vpaexp --profile full --results results-window-a rq4 --limit-s 900
 uv run vpaexp --profile full --results results-window-a rq4 --rep 1
 ```
 

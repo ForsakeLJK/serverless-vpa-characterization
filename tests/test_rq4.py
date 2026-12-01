@@ -128,3 +128,21 @@ def test_live_budget_keeps_samplers_in_background_requests() -> None:
     """
     state = rq4.capacity(kc, {"function-abc", "function-neighbor-abc"})
     assert state["allocatable_memory"] - state["other_requests"] == rq4.BUDGET
+
+
+def test_constrained_preflight_waits_for_rollout_accounting(monkeypatch: pytest.MonkeyPatch) -> None:
+    steady = {"node": "arm01", "allocatable_memory": rq4.BUDGET + rq4.SAMPLER_MEMORY + 1000 * MI,
+              "allocated_memory": 1000 * MI}
+    surge = steady | {"allocated_memory": 1500 * MI}
+    monkeypatch.setattr(rq4, "capacity", Mock(side_effect=[surge, steady]))
+    monkeypatch.setattr("vpaexp.rq4.time.sleep", Mock())
+    assert rq4.preflight_capacity(Mock(), ample=False) == steady
+
+
+def test_persistent_shortfall_blocks_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {"node": "arm01", "allocatable_memory": rq4.BUDGET + rq4.SAMPLER_MEMORY,
+             "allocated_memory": 500 * MI}
+    monkeypatch.setattr(rq4, "capacity", Mock(return_value=state))
+    monkeypatch.setattr("vpaexp.rq4.time.monotonic", Mock(side_effect=[0, 91]))
+    with pytest.raises(ValueError, match="6156 MiB"):
+        rq4.preflight_capacity(Mock(), ample=False)
