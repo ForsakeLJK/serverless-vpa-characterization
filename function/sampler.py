@@ -10,6 +10,7 @@ import argparse
 import os
 import sys
 import time
+from pathlib import Path
 
 HEADER = "t,usage_usec,nr_periods,nr_throttled,throttled_usec,memory_current,memory_peak,oom_kill,container"
 
@@ -65,10 +66,12 @@ def main() -> int:
     p.add_argument("--cgroup-root", default="/sys/fs/cgroup")
     p.add_argument("--container-id", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--identity-file", type=Path)
     p.add_argument("--interval", type=float, default=1.0)
     args = p.parse_args()
 
-    cgroup = find_cgroup(args.cgroup_root, args.container_id)
+    identity = args.container_id
+    cgroup = find_cgroup(args.cgroup_root, identity)
     pod_cgroup = os.path.dirname(cgroup)
     print(f"sampling {cgroup}", flush=True)
     start = time.monotonic()
@@ -77,13 +80,20 @@ def main() -> int:
         out.write(HEADER + "\n")
         while True:
             try:
+                if args.identity_file and args.identity_file.exists():
+                    current = args.identity_file.read_text().strip()
+                    if current and current != identity:
+                        cgroup = find_cgroup(pod_cgroup, current)
+                        identity = current
+                        print(f"container restarted; now sampling {cgroup}", flush=True)
                 out.write(sample(cgroup) + "\n")
             except FileNotFoundError:
                 # The container was restarted (for example OOM-killed) and has a new cgroup.
                 # Counters restart from zero there; the analysis treats a drop as a restart.
                 replacement = None
                 try:
-                    replacement = newest_container(pod_cgroup, cgroup)
+                    if not args.identity_file:
+                        replacement = newest_container(pod_cgroup, cgroup)
                 except FileNotFoundError:
                     pass
                 if replacement:

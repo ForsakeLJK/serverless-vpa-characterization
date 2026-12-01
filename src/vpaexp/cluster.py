@@ -141,6 +141,8 @@ class WatchRecorder:
                 pending = ""
                 self._write({"t": time.time(), "kind": kind, "type": event.get("type"), "object": event.get("object")})
             proc.wait()
+            with self._lock:
+                self._procs.remove(proc)
             self._stop.wait(1.0)
 
     def _write(self, record: dict[str, Any]) -> None:
@@ -171,6 +173,8 @@ class MetricsApiPoller:
     pod: str
     out_path: Path
     interval_s: float = 2.0
+    sampler: str | None = None
+    container_id: str | None = None
     _stop: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = None
 
@@ -182,6 +186,17 @@ class MetricsApiPoller:
         path = f"/apis/metrics.k8s.io/v1beta1/namespaces/{self.kc.namespace}/pods/{self.pod}"
         with open(self.out_path, "a") as out:
             while not self._stop.wait(self.interval_s):
+                if self.sampler:
+                    pod = self.kc.run("get", "pod", self.pod, "-o", "json", check=False)
+                    statuses = json.loads(pod).get("status", {}).get("containerStatuses", []) if pod else []
+                    current = next((s.get("containerID") for s in statuses if s["name"] == APP), None)
+                    if current and current != self.container_id:
+                        try:
+                            self.kc.run("exec", "-i", self.sampler, "--", "sh", "-c",
+                                        "cat > /data/identity.tmp && mv /data/identity.tmp /data/identity", stdin=current)
+                            self.container_id = current
+                        except RuntimeError:
+                            pass  # retry on the next poll
                 raw = self.kc.run("get", "--raw", path, namespaced=False, check=False)
                 if not raw:
                     continue

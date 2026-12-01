@@ -277,3 +277,14 @@ def test_a_container_oom_kill_is_timed_at_the_kill_not_at_the_restart_after_back
         pods=[pod(0.0, a, a), pod(65.0, a, a, restarts=1, last_exit="OOMKilled", exited_at=50.0)],
     )
     assert list(oom_kill_times(load_run(d)) - T0) == [50.0]
+
+
+def test_resize_applied_during_drain_is_pending_at_the_end_of_the_hour(tmp_path: Path) -> None:
+    start, big = res(1000), res(2000)
+    folder = write_run(tmp_path, client=[(1, .1, "ok")],
+                       pods=[pod(0, start, start), pod(99, big, start), pod(102, big, big)],
+                       audit=[audit_rec(90, big), audit_resize(98, big)])
+    run = load_run(folder)
+    assert run.resizes[0].applied_t == T0 + 102
+    whole = summarize(run)["whole"]
+    assert whole["resizes_pending_at_end"] == 1 and whole["resizes"] == 0

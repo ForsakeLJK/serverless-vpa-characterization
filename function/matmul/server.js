@@ -12,7 +12,7 @@ if (!isMainThread) {
     const before = process.cpuUsage();
     const result = multiply(payload);
     const cpu = process.cpuUsage(before);
-    parentPort.postMessage({result, cpu_s: (cpu.user + cpu.system) / 1e6, kernel_s: (performance.now() - start) / 1000, worker: threadId});
+    parentPort.postMessage({result, kernel_start: (performance.timeOrigin+start)/1000, kernel_end: (performance.timeOrigin+performance.now())/1000, cpu_s: (cpu.user + cpu.system) / 1e6, kernel_s: (performance.now() - start) / 1000, worker: threadId});
   });
 } else {
   const idle = [];
@@ -32,6 +32,8 @@ if (!isMainThread) {
     active++;
     const overlap = active;
     let worker;
+    const id = req.headers['x-request-id'];
+    console.log(JSON.stringify({event: 'admitted', id, t: Date.now()/1000, active}));
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -40,6 +42,7 @@ if (!isMainThread) {
       const reused = !!worker;
       if (!worker) worker = await spawn();
       const dispatch = (performance.now() - arrival) / 1000;
+      console.log(JSON.stringify({event: 'dispatch', id, t: Date.now()/1000, created, reused, dispatch}));
       const answer = await new Promise((resolve, reject) => {
         worker.once('error', reject);
         worker.once('message', message => {
@@ -60,7 +63,7 @@ if (!isMainThread) {
   }
   spawn().then(worker => {
     idle.push(worker);
-    http.createServer(handle).listen(8080);
-    http.createServer((req, res) => res.end('ready')).listen(8081);
+    http.createServer(handle).listen(Number(process.env.PORT || 8080));
+    http.createServer((req, res) => res.end('ready')).listen(Number(process.env.HEALTH_PORT || 8081));
   });
 }

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import time
@@ -16,15 +15,10 @@ import numpy as np
 
 from vpaexp import config, figures, metrics, rq4, sizing
 from vpaexp.cluster import Kubectl, Profile
-from vpaexp.records import Run, load_run
+from vpaexp.records import Run, csv_rows, load_run
 from vpaexp.run import RunPlan, Setting, write_json
 from vpaexp.trace import CAMPAIGN_WINDOWS, Floats, K, load_arrivals, replay_schedule
 from vpaexp.workload import Workload
-
-
-def csv_rows(path: Path) -> list[dict[str, str]]:
-    with path.open() as file:
-        return list(csv.DictReader(file))
 
 
 def root_dir(args: argparse.Namespace) -> Path:
@@ -58,6 +52,8 @@ def plan_for(folder: Path, args: argparse.Namespace, profile: Profile, workload:
 
 
 def calibrate(args: argparse.Namespace) -> None:
+    if args.k != 4 or args.keep_every != 1 or args.trace != "target":
+        raise ValueError("campaign commands use both fixed clocks and complete schedules; use --stream for calibration")
     workload = Workload.load(args.workload)
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
     stream = args.stream
@@ -70,7 +66,7 @@ def calibrate(args: argparse.Namespace) -> None:
         folder = root / name
         plan = plan_for(folder / "target", args, profile, workload, stream, sends, duration,
                         profile.generous.memory_bytes, 12, "generous")
-        rq4.execute_rq4(profile, {config.APP: plan}, folder, ample=True)
+        rq4.execute_campaign(profile, {config.APP: plan}, folder, fixed_budget=None)
         return load_run(plan.out_dir)
 
     isolated = probe("isolated", np.arange(10., 70., 3.), 72.)
@@ -82,17 +78,25 @@ def calibrate(args: argparse.Namespace) -> None:
     peaks = metrics.measured_peaks(measured)
     rows = csv_rows(measured.path / "client.csv")
     active = max(int(row["active"]) for row in rows)
-    if overlap > 1 and active < 2:
-        raise ValueError("overlap probe did not observe concurrent execution")
+    if max(measured.samples.memory_peak_bytes, default=0) <= 0:
+        raise ValueError("the overlap probe requires the kernel memory.peak counter")
+    if active < overlap:
+        raise ValueError(f"probe reached {active} active requests; sizing requires {overlap}")
+    events = sorted((float(r[key]), delta) for r in rows for key, delta in (("kernel_start", 1), ("kernel_end", -1)))
+    kernel_overlap = int(np.max(np.cumsum([delta for _, delta in events])))
+    if overlap > 1 and kernel_overlap < 2:
+        raise ValueError("the overlap probe did not observe concurrent kernels")
     if measured.meta["image_id"] != isolated.meta["image_id"]:
         raise ValueError("image digest changed during calibration")
     record = {"key": workload.calibration_key(profile.name), "workload": asdict(workload),
-              "profile": profile.name, "image_id": isolated.meta["image_id"], "cpu_m": profile.generous.cpu_millicores,
+              "profile": profile.name, "machine_id": isolated.meta["machine_id"], "image_id": isolated.meta["image_id"], "cpu_m": profile.generous.cpu_millicores,
               "window": args.window, "stream": stream, "schedule_hash": fingerprint(offsets),
               "probe": str(root), "service_s": cost.service_s, "idle_bytes": cost.baseline_mem_bytes,
               "peak_bytes": peaks.memory_bytes, "increment_bytes": peaks.memory_bytes - cost.baseline_mem_bytes,
-              "peak_overlap": overlap, "observed_active": active,
+              "peak_overlap": overlap, "observed_active": active, "kernel_overlap": kernel_overlap,
               "memory_bytes": sizing.sizing_from_peaks(peaks).memory_bytes,
+              "median_cpu_s": float(np.median([float(r["cpu_s"]) for r in csv_rows(isolated.path / "client.csv")])),
+              "median_dispatch_s": float(np.median([float(r["dispatch_s"]) for r in csv_rows(isolated.path / "client.csv")])),
               "median_kernel_s": float(np.median([float(r["kernel_s"]) for r in csv_rows(isolated.path / "client.csv")])),
               "overlap_summary": metrics.summarize(measured)["whole"]}
     write_json(destination, record)
@@ -100,6 +104,8 @@ def calibrate(args: argparse.Namespace) -> None:
 
 def run(args: argparse.Namespace) -> None:
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
+    if args.k != 4 or args.keep_every != 1 or args.trace != "target":
+        raise ValueError("campaign commands use both fixed clocks and complete schedules; use --stream for calibration")
     workload = Workload.load(args.workload)
     if args.window != args.scenario:
         raise ValueError("use the window defined for the selected scenario")
@@ -128,7 +134,7 @@ def run(args: argparse.Namespace) -> None:
             root / stream, args, profile, workload, stream, offsets[offsets < duration], duration,
             cal["memory_bytes"], cal["service_s"], setting, tuning.get("flags"),
             calibration=cal, scenario=args.scenario, neighbor=args.neighbor, tuning=tuning)
-    rq4.execute_rq4(profile, plans, root, args.scenario == "single", args.budget_mib * config.MI)
+    rq4.execute_campaign(profile, plans, root, args.budget_mib * config.MI if args.scenario == "contention" else None)
     from vpaexp.campaign_report import analyze
     for plan in plans.values():
         observation = load_run(plan.out_dir)

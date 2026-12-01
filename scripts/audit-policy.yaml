@@ -5,6 +5,12 @@ kind: Policy
 omitStages: ["RequestReceived"]
 rules:
   - level: RequestResponse
+    users: ["system:serviceaccount:kube-system:vpa-recommender"]
+    verbs: ["list"]
+    resources:
+      - group: "metrics.k8s.io"
+        resources: ["pods"]
+  - level: RequestResponse
     verbs: ["patch", "update"]
     resources:
       - group: ""

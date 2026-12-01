@@ -31,7 +31,7 @@ def _listen(port: int) -> socket.socket:
     return s
 
 
-def _read_request(conn: socket.socket) -> bytes:
+def _read_request(conn: socket.socket) -> tuple[bytes, str | None]:
     """Read one HTTP request and return its body."""
     data = b""
     while b"\r\n\r\n" not in data:
@@ -40,9 +40,12 @@ def _read_request(conn: socket.socket) -> bytes:
             raise ConnectionError("client closed before sending a request")
         data += chunk
     head, body = data.split(b"\r\n\r\n", 1)
+    request_id = None
     length = 0
     for line in head.split(b"\r\n")[1:]:
         name, _, value = line.partition(b":")
+        if name.strip().lower() == b"x-request-id":
+            request_id = value.strip().decode("ascii")
         if name.strip().lower() == b"content-length":
             length = int(value)
     while len(body) < length:
@@ -50,7 +53,7 @@ def _read_request(conn: socket.socket) -> bytes:
         if not chunk:
             raise ConnectionError("client closed mid-body")
         body += chunk
-    return body
+    return body, request_id
 
 
 def _respond(conn: socket.socket, status: str, body: bytes) -> None:
@@ -62,11 +65,15 @@ def _serve_one(conn: socket.socket, handler: Handler, accepted: float, active: i
     """Runs in the forked child."""
     conn.setblocking(True)
     try:
-        event = json.loads(_read_request(conn))
+        raw, request_id = _read_request(conn)
+        event = json.loads(raw)
+        print(json.dumps({"event": "dispatch", "id": request_id, "t": time.time(), "created": created,
+                          "active": active, "dispatch": time.monotonic() - accepted}), flush=True)
         start = time.monotonic()
         cpu = time.process_time()
+        kernel_start = time.time()
         result = handler(event)
-        body = json.dumps(dict(result, kernel_s=time.monotonic()-start, cpu_s=time.process_time()-cpu,
+        body = json.dumps(dict(result, kernel_start=kernel_start, kernel_end=time.time(), kernel_s=time.monotonic()-start, cpu_s=time.process_time()-cpu,
                                dispatch_s=start-accepted, active=active, created=created, reused=False)).encode()
         _respond(conn, "200 OK", body)
     except ConnectionError:

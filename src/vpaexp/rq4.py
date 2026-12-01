@@ -1,4 +1,4 @@
-"""Window A capacity-contention experiment on the single-node ARM testbed."""
+"""Deploy and collect a calibrated single-stream or shared-budget campaign observation."""
 
 from __future__ import annotations
 
@@ -17,13 +17,12 @@ from urllib.parse import urlsplit, urlunsplit
 from vpaexp import config, metrics
 from vpaexp.cluster import Kubectl, MetricsApiPoller, Profile, WatchRecorder, component_versions, extract_audit
 from vpaexp.config import MI
-from vpaexp.workload import Workload
+from vpaexp.workload import Workload, tuning_observations
 from vpaexp.loadgen import replay_async
 from vpaexp.records import load_run, parse_cpu, parse_memory
 from vpaexp.run import TIMEOUT_FACTOR, RunPlan, clean_state, cluster_run_lock, pin_client, write_json
 
 BUDGET = 6656 * MI
-CPU_M = 30000
 SAMPLER_MEMORY = 128 * MI  # two 64 MiB samplers, or one 128 MiB sampler for isolated controls
 NEIGHBOR = "function-neighbor"
 
@@ -134,6 +133,11 @@ async def replay_pair(plans: dict[str, RunPlan], urls: dict[str, str], kc: Kubec
                 if Path("/proc/meminfo").exists():
                     state["mem_available"] = next(line for line in Path("/proc/meminfo").read_text().splitlines()
                                                   if line.startswith("MemAvailable:"))
+                elif "node" in state:
+                    raw = await asyncio.to_thread(kc.run, "get", "--raw",
+                            f"/api/v1/nodes/{state['node']}/proxy/stats/summary", namespaced=False, check=False)
+                    if raw:
+                        state["available_bytes"] = json.loads(raw)["node"]["memory"].get("availableBytes")
                 stream.write(json.dumps(state) + "\n")
                 stream.flush()
                 left = origin[1] + duration - loop.time()
@@ -141,24 +145,40 @@ async def replay_pair(plans: dict[str, RunPlan], urls: dict[str, str], kc: Kubec
                     return
                 await asyncio.sleep(min(1, left))
 
+    async def drive(app: str, plan: RunPlan) -> None:
+        workload = plan.workload or Workload.load("pagerank")
+        await replay_async(urls[app], plan.schedule, workload.payload, TIMEOUT_FACTOR * plan.service_s,
+                           plan.out_dir / "client.csv", workload.validate, origin, duration)
+        path = plan.out_dir / "run.json"
+        write_json(path, json.loads(path.read_text()) | {"client_finished": time.time()})
+
     async with asyncio.TaskGroup() as group:
         group.create_task(observe())
         for app, plan in plans.items():
-            workload = plan.workload or Workload.load("pagerank")
-            group.create_task(replay_async(urls[app], plan.schedule, workload.payload, TIMEOUT_FACTOR * plan.service_s,
-                                          plan.out_dir / "client.csv", workload.expected_result, origin, duration))
+            group.create_task(drive(app, plan))
 
 
 @cluster_run_lock()
-def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: bool, target_budget: int = BUDGET) -> None:
+def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fixed_budget: int | None) -> None:
+    ample = fixed_budget is None
     setup_start = time.time()
+    target = plans[config.APP]
+    if target.setting == "tuned" and target.duration_s == 3600:
+        observations = tuning_observations(root.parent, target.extra or {})
+        if not any(meta["setting"] == "default" for _, meta in observations):
+            raise ValueError("a full accelerated baseline is required before tuning this case")
+        configurations = [meta["vpa_flags"] for _, meta in observations]
+        if target.flags and asdict(target.flags) in configurations:
+            raise ValueError("this configuration already has an observation for this case")
+        if sum(meta["setting"] == "tuned" for _, meta in observations) >= 3:
+            raise ValueError("this case already has three tuning candidates")
     root.mkdir(parents=True, exist_ok=False)
     pin_client(profile.client_numa_node)
     kc = Kubectl(profile.context, profile.namespace)
     # A previous interrupted paired run can have left a second Deployment on the node.
     remove_workloads(kc, [NEIGHBOR])
     clean_state(kc, next((p.flags for p in plans.values() if p.flags), config.campaign_flags()))
-    before = preflight_capacity(kc, ample, target_budget)
+    before = preflight_capacity(kc, ample, BUDGET if fixed_budget is None else fixed_budget)
     budget = workload_budget(before)
     if before["allocatable_cpu_m"] - before["allocated_cpu_m"] < sum(p.allocation.cpu_millicores + 50 for p in plans.values()):
         raise ValueError("insufficient allocatable CPU for 30 CPU per function plus samplers")
@@ -189,11 +209,14 @@ def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: 
             pod, = kc.json("get", "pods", "-l", f"app={app}")["items"]
             pods[app] = pod["metadata"]["name"]
             ready_at = next(c["lastTransitionTime"] for c in pod["status"]["conditions"] if c["type"] == "Ready")
-            cid = pod["status"]["containerStatuses"][0]["containerID"]
-            if (plan.extra or {}).get("calibration", {}).get("image_id", pod["status"]["containerStatuses"][0]["imageID"]) != pod["status"]["containerStatuses"][0]["imageID"]:
-                raise ValueError("deployed image differs from calibration")
+            status = pod["status"]["containerStatuses"][0]
+            cid, image_id = status["containerID"], status["imageID"]
+            calibration = (plan.extra or {}).get("calibration")
+            if calibration and (calibration["image_id"] != image_id or calibration["machine_id"] != before["machine_id"]):
+                raise ValueError("deployed image or testbed differs from calibration")
             sampler = samplers[app] = "sampler" if index == 0 else "sampler-neighbor"
             sampler_spec = config.sampler_manifest(profile.namespace, profile.image, cid, sampler, 128 // len(plans))
+            sampler_spec["spec"]["containers"][0]["command"].extend(["--identity-file", "/data/identity"])
             kc.apply(sampler_spec)
             kc.run("wait", "--for=condition=Ready", f"pod/{sampler}", "--timeout=120s")
             # Record PID 1's actual CPU affinity and memory placement for the ARM pilot.
@@ -209,7 +232,7 @@ def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: 
             req = urllib.request.Request(urls[app], data=json.dumps(workload.payload).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=120) as resp:
-                if abs(json.load(resp)["result"] - workload.expected_result) > 1e-9:
+                if not workload.validate(json.load(resp)):
                     raise ValueError(f"{app}: incorrect warmup result")
             with (plan.out_dir / "schedule.csv").open("w") as schedule_file:
                 writer = csv.writer(schedule_file)
@@ -224,14 +247,15 @@ def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: 
                 "replay_start": None, "replay_duration_s": plan.duration_s, "phase_boundary_s": plan.phase_boundary_s,
                 "requests_scheduled": len(plan.schedule), "timeout_s": TIMEOUT_FACTOR * plan.service_s,
                 "payload": workload.payload, "workload": asdict(workload), "campaign": True,
-                "ready_at": ready_at, "cpu_max": placement.strip(), "setup_start": setup_start,
-                "image_id": pod["status"]["containerStatuses"][0]["imageID"], "ceiling_bytes": ceiling,
-                "reserve_bytes": before["allocatable_memory"] - budget, "allocation": vars(plan.allocation),
+                "machine_id": before["machine_id"], "ready_at": ready_at, "cpu_max": placement.strip(), "setup_start": setup_start,
+                "image_id": image_id, "ceiling_bytes": ceiling,
+                "configured_reserve_bytes": profile.system_reserve_memory_bytes,
+                "other_requests_and_sampler_bytes": before["allocatable_memory"] - budget, "allocation": vars(plan.allocation),
                 "vpa_flags": vars(plan.flags) if plan.flags else None, "versions": versions,
                 "manifests": {"deployment": dep, "vpa": vpa, "service": service, "sampler": sampler_spec}, "pod": {"name": pods[app], "uid": pod["metadata"]["uid"],
                 "container_id": cid}, **(plan.extra or {})})
             watch = WatchRecorder(kc, plan.out_dir / "watch.jsonl", app=app, pod_name=pods[app])
-            poller = MetricsApiPoller(kc, pods[app], plan.out_dir / "metrics_api.jsonl")
+            poller = MetricsApiPoller(kc, pods[app], plan.out_dir / "metrics_api.jsonl", sampler=sampler, container_id=cid)
             poller.start()
             cleanup.callback(poller.stop)
             watch.start()
@@ -246,17 +270,22 @@ def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: 
         try:
             asyncio.run(replay_pair(plans, urls, kc, root, set(pods.values())))
         finally:
-            drained = time.time()
+            collection_start = time.time()
             for app, plan in plans.items():
                 sampler = samplers[app]
                 for file, command in [
                     ("sampler.csv", ["exec", sampler, "--", "cat", "/data/sampler.csv"]),
                     ("sampler.log", ["logs", sampler]),
+                    ("worker.jsonl", ["logs", pods[app]]),
+                    ("previous-worker.jsonl", ["logs", pods[app], "--previous"]),
                     ("final-pod.json", ["get", "pod", pods[app], "-o", "json"]),
                     ("final-events.json", ["get", "events", "--field-selector", f"involvedObject.name={pods[app]}", "-o", "json"]),
                     ("final-vpa.json", ["get", "vpa", "--field-selector", f"metadata.name={app}", "-o", "json"]),
                 ]:
                     (plan.out_dir / file).write_text(kc.run(*command, check=False))
+            (root / "node-events.json").write_text(kc.run(
+                "get", "events", "-A", "--field-selector", f"involvedObject.kind=Node,involvedObject.name={before['node']}",
+                "-o", "json", namespaced=False))
             audit = root / "audit.jsonl"
             extract_audit(profile.audit_log_cmd, started, audit)
             split_audit(audit, profile.namespace, pods, plans)
@@ -264,7 +293,9 @@ def execute_rq4(profile: Profile, plans: dict[str, RunPlan], root: Path, ample: 
                 path = plan.out_dir / "run.json"
                 meta = json.loads(path.read_text())
                 end = meta["replay_start"] + plan.duration_s if meta["replay_start"] else None
-                write_json(path, meta | {"replay_end": end, "collection_end": time.time(), "drain_end": drained})
+                write_json(path, meta | {"replay_end": end, "collection_start": collection_start,
+                                          "collection_end": time.time(),
+                                          "drain_end": max(end, meta["client_finished"]) if end and "client_finished" in meta else None})
     with (root / "node.jsonl").open() as stream:
         snapshots = [json.loads(line) for line in stream]
     measured = [s["allocatable_memory"] - s["other_requests"] for s in snapshots if "other_requests" in s]
@@ -288,12 +319,21 @@ def split_audit(audit: Path, namespace: str, pods: dict[str, str], plans: dict[s
     """Route exact objects only; the target and neighbor pod names share a prefix."""
     with audit.open() as src, ExitStack() as stack:
         outputs = {}
+        metrics_outputs = {}
         for app, plan in plans.items():
             output = stack.enter_context((plan.out_dir / "audit.jsonl").open("w"))
+            metrics_outputs[pods[app]] = stack.enter_context((plan.out_dir / "recommender-samples.jsonl").open("w"))
             outputs[("pods", pods[app])] = output
             outputs[("verticalpodautoscalers", app)] = output
         for line in src:
-            ref = json.loads(line).get("objectRef", {})
+            event = json.loads(line)
+            ref = event.get("objectRef", {})
+            if ref.get("apiGroup") == "metrics.k8s.io" and event.get("stage") == "ResponseComplete":
+                for item in (event.get("responseObject") or {}).get("items", []):
+                    meta = item["metadata"]
+                    if meta["namespace"] == namespace and meta["name"] in metrics_outputs:
+                        metrics_outputs[meta["name"]].write(json.dumps(item) + "\n")
+                continue
             dest = outputs.get((ref.get("resource"), ref.get("name")))
             if dest is not None and ref.get("namespace") == namespace:
                 dest.write(line)

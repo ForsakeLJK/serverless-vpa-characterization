@@ -76,7 +76,7 @@ def fig1_throughput(run: Run, path: Path) -> Path:
     edges = _buckets(run)
     c = run.client
     offered, _ = np.histogram(c.scheduled - run.t0, edges)
-    achieved, _ = np.histogram(c.completed[c.status == "ok"] - run.t0, edges)
+    achieved, _ = np.histogram(c.scheduled[c.status == "ok"] - run.t0, edges)
     mid = (edges[:-1] + BUCKET_S / 2) / unit
     fig, ax = plt.subplots(figsize=(8, 3.5))
     ax.plot(mid, offered / BUCKET_S, lw=1.1, color="0.35", label="offered load")

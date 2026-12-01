@@ -138,6 +138,7 @@ def _summarize(run: Run, a: float, b: float) -> Summary:
     out["usage_mem_bytes"] = _mean(s.memory_bytes[m])
     out["util_mem"] = _mean(memory_utilization(run)[m])
     # CPU quota is fixed. Record throttling as context for latency and memory results.
+    out["cpu_usage_s"] = float(np.sum(s.cpu_usage_s[m])) if s.cpu_usage_s is not None else float("nan")
     out["cpu_throttled_s"] = float(np.sum(s.throttled_s[m]))
     periods = float(np.sum(s.cpu_periods[m]))
     throttled_periods = float(np.sum(s.cpu_throttled_periods[m]))
@@ -149,7 +150,8 @@ def _summarize(run: Run, a: float, b: float) -> Summary:
     out["container_restarts"] = float(sum(a < r.exited_t <= b for r in container_restarts(run)))
 
     patched = [r for r in run.resizes if a <= r.patched_t < b]
-    applied = [r for r in patched if r.outcome == "applied"]
+    applied = [r for r in patched if r.applied_t is not None and r.applied_t <= b]
+    out["resizes_pending_at_end"] = sum(r.outcome != "rejected" and (r.applied_t is None or r.applied_t > b) for r in patched)
     out["resizes"] = len(applied)
     out["resize_mem_up"] = sum(r.after.memory_bytes > r.before.memory_bytes for r in applied)
     out["resize_mem_down"] = sum(r.after.memory_bytes < r.before.memory_bytes for r in applied)
@@ -236,6 +238,7 @@ def as_json(run: Run) -> dict[str, Any]:
                 "after": asdict(r.after),
                 "issues": list(r.issues),
                 "outcome": r.outcome,
+                "outcome_at_replay_end": "pending" if r.applied_t and r.applied_t > run.t0 + run.duration_s else r.outcome,
             }
             for r in run.resizes
         ],

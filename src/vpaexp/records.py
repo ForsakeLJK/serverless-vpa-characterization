@@ -127,6 +127,7 @@ class Samples:
     throttled_s: Floats
     cpu_periods: Floats
     cpu_throttled_periods: Floats
+    cpu_usage_s: Floats | None = None
 
 
 @dataclass(frozen=True)
@@ -192,13 +193,14 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def _increments(counter: Floats) -> Floats:
+def _increments(counter: Floats, rows: list[dict[str, str]]) -> Floats:
     """Per-interval growth of a cumulative counter; a drop means the counter restarted from zero."""
     d = np.diff(counter)
-    return np.where(d < 0, counter[1:], d)
+    changed = np.array([a.get("container") != b.get("container") for a, b in zip(rows, rows[1:])])
+    return np.where((d < 0) | changed, counter[1:], d)
 
 
-def _read_csv(path: Path) -> list[dict[str, str]]:
+def csv_rows(path: Path) -> list[dict[str, str]]:
     with open(path) as f:
         return list(csv.DictReader(f))
 
@@ -208,7 +210,7 @@ def _column(rows: list[dict[str, str]], name: str) -> Floats:
 
 
 def read_client_log(path: Path) -> ClientLog:
-    rows = sorted(_read_csv(path), key=lambda r: float(r["scheduled"]))
+    rows = sorted(csv_rows(path), key=lambda r: float(r["scheduled"]))
     return ClientLog(
         _column(rows, "scheduled"),
         _column(rows, "sent"),
@@ -218,7 +220,7 @@ def read_client_log(path: Path) -> ClientLog:
 
 
 def read_samples(path: Path) -> Samples:
-    rows = _read_csv(path)
+    rows = csv_rows(path)
     t = _column(rows, "t")
     if len(t) < 2:
         e = np.array([], dtype=np.float64)
@@ -227,10 +229,11 @@ def read_samples(path: Path) -> Samples:
         t=t[1:],
         memory_bytes=_column(rows, "memory_current")[1:],
         memory_peak_bytes=_column(rows, "memory_peak")[1:],
-        oom_kills=_increments(_column(rows, "oom_kill")),
-        throttled_s=_increments(_column(rows, "throttled_usec")) / 1e6,
-        cpu_periods=_increments(_column(rows, "nr_periods")),
-        cpu_throttled_periods=_increments(_column(rows, "nr_throttled")),
+        oom_kills=_increments(_column(rows, "oom_kill"), rows),
+        throttled_s=_increments(_column(rows, "throttled_usec"), rows) / 1e6,
+        cpu_usage_s=_increments(_column(rows, "usage_usec"), rows) / 1e6,
+        cpu_periods=_increments(_column(rows, "nr_periods"), rows),
+        cpu_throttled_periods=_increments(_column(rows, "nr_throttled"), rows),
     )
 
 

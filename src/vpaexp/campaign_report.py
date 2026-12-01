@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import math
+import re
 import subprocess
 from dataclasses import asdict
 from datetime import datetime
@@ -15,15 +15,16 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from vpaexp import decisions, metrics
-from vpaexp.campaign import csv_rows
 from vpaexp.config import APP, MI
-from vpaexp.records import Run, load_run, parse_memory
+from vpaexp.records import Run, csv_rows, load_run, parse_memory
 from vpaexp.run import write_json
+from vpaexp.workload import tuning_observations
 
 
-def metrics_samples(run: Run) -> list[dict[str, Any]]:
+def metrics_samples(run: Run, filename: str = "metrics_api.jsonl") -> list[dict[str, Any]]:
     samples = {}
-    for line in (run.path / "metrics_api.jsonl").read_text().splitlines():
+    path = run.path / filename
+    for line in path.read_text().splitlines() if path.exists() else []:
         poll = json.loads(line)
         for c in poll.get("containers") or []:
             if c["name"] == APP and poll["timestamp"]:
@@ -34,16 +35,17 @@ def metrics_samples(run: Run) -> list[dict[str, Any]]:
 
 
 def analyze(run: Run) -> None:
-    samples = metrics_samples(run)
+    available = metrics_samples(run)
+    observed = metrics_samples(run, "recommender-samples.jsonl")
+    samples = observed or available
     origin = datetime.fromisoformat(samples[0]["timestamp"]).timestamp() if samples else None
     intervals: dict[int, list[int]] = {}
     flags = run.meta.get("vpa_flags") or {}
-    from re import fullmatch
     duration = flags.get("recommender", {}).get("memory-aggregation-interval", "15m")
-    match = fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", duration)
-    if not match:
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|us|µs|ns|h|m|s)", duration)
+    if "".join(v + unit for v, unit in parts) != duration:
         raise ValueError(f"unrecognized aggregation duration {duration}")
-    width = sum(int(v or 0) * k for v, k in zip(match.groups(), (3600, 60, 1)))
+    width = sum(float(v) * {"h":3600,"m":60,"s":1,"ms":.001,"us":1e-6,"µs":1e-6,"ns":1e-9}[u] for v,u in parts)
     for sample in samples:
         t = datetime.fromisoformat(sample["timestamp"]).timestamp()
         index = math.floor((t - float(origin or 0)) / width)
@@ -61,13 +63,54 @@ def analyze(run: Run) -> None:
     gaps = [{"from": a["t"], "to": b["t"], "old": a.get("container"), "new": b.get("container")}
             for a, b in zip(raw, raw[1:]) if float(b["t"])-float(a["t"]) > 1.5 or a.get("container") != b.get("container")]
     write_json(run.path / "history-input.json", samples)
-    write_json(run.path / "pilot.json", {"first_metrics_timestamp": origin, "populated_intervals": len(peaks),
-               "available_sample_intervals": peaks, "cgroup_gaps": gaps,
+    if run.setting != "generous":
+        timeline(run, peaks, bool(observed))
+    write_json(run.path / "pilot.json", {"sample_source": "recommender list responses" if observed else "available Metrics API samples",
+               "freshness": asdict(decisions.metrics_refresh_check(available)), "first_metrics_timestamp": origin, "populated_intervals": len(peaks),
+               "history_intervals": peaks, "cgroup_gaps": gaps,
                "oom_times": metrics.oom_kill_times(run).tolist(),
                "container_restarts": [asdict(r) for r in metrics.container_restarts(run)],
                "max_dispatch_lag_s": max((float(r["sent"])-float(r["scheduled"]) for r in sent), default=None),
-               "max_active": max((int(r["active"]) for r in sent if r["active"]), default=None),
+               "max_active": max((int(r["active"]) for r in sent if r.get("active")), default=None),
                "ready_at": run.meta["ready_at"], "replay_start": run.t0})
+
+
+def timeline(run: Run, intervals: list[dict[str, Any]], observed: bool) -> None:
+    edges = np.arange(0, run.duration_s, 60).tolist() + [run.duration_s]
+    centers = (np.array(edges[:-1]) + edges[1:]) / 120
+    fig, axes = plt.subplots(4, 1, sharex=True, figsize=(11, 9))
+    c = run.client
+    for status in ("scheduled", "ok", "timeout", "error"):
+        times = c.scheduled if status == "scheduled" else c.scheduled[c.status == status]
+        counts, _ = np.histogram(times-run.t0, edges)
+        ax = axes[0] if status in ("scheduled", "ok") else axes[1]
+        ax.plot(centers, counts / np.diff(edges) if ax is axes[0] else counts, label=status)
+    t, latency = metrics.latencies(run)
+    per_minute = [latency[(t >= run.t0+a) & (t < run.t0+b)] for a,b in zip(edges, edges[1:])]
+    axes[2].plot(centers, [float(np.percentile(v,99)) if len(v) else np.nan for v in per_minute], label="p99")
+    axes[3].plot((run.samples.t-run.t0)/60, run.samples.memory_bytes/MI, lw=.7, label="cgroup usage")
+    t, mem = metrics.allocation_steps(run)
+    axes[3].step(np.append((np.maximum(t,run.t0)-run.t0)/60, run.duration_s/60), np.append(mem,mem[-1])/MI,
+                 where="post", label="applied")
+    recs = run.recommendations
+    if recs:
+        rt = [(r.t-run.t0)/60 for r in recs]
+        axes[3].step(rt,[r.target/MI for r in recs], where="post", label="VPA target")
+        axes[3].fill_between(rt,[r.lower/MI for r in recs],[r.upper/MI for r in recs], step="post", alpha=.15, label="bounds")
+    for i,interval in enumerate(intervals):
+        axes[3].axvline((interval["start"]-run.t0)/60,color=".4",ls=":",lw=.8,
+                         label=("sample interval" if observed else "available-sample interval") if i==0 else None)
+    for i,r in enumerate(run.resizes):
+        axes[3].axvline((r.patched_t-run.t0)/60,color="orange",lw=.8,label="patch" if i==0 else None)
+    for i,kill in enumerate(metrics.oom_kill_times(run)):
+        axes[1].axvline((kill-run.t0)/60,color="red",lw=.8,label="OOM" if i==0 else None)
+    for ax,label in zip(axes,("Requests/s","Failed requests","Latency (s)","Memory (MiB)")):
+        ax.set_ylabel(label)
+        ax.legend(loc="upper right", ncols=3, fontsize=8)
+    axes[-1].set(xlabel="Replay time (min)", xlim=(0,run.duration_s/60))
+    fig.tight_layout()
+    fig.savefig(run.path / "timeline.png")
+    plt.close(fig)
 
 
 def history(args: argparse.Namespace) -> None:
@@ -87,7 +130,8 @@ def history(args: argparse.Namespace) -> None:
     rows = csv_rows(path)
     write_json(run.path / "history-check.json", {"revision": sha, "samples": len(rows),
                "target_differences": sum(r["accelerated_target_bytes"] != r["upstream_target_bytes"] for r in rows),
-               "input": "Distinct available Metrics API samples. OOM events are recorded separately in pilot.json."})
+               "input": json.loads((run.path / "pilot.json").read_text())["sample_source"],
+               "oom_inputs_in_replay": False, "oom_events_in_observation": len(metrics.oom_kill_times(run))})
 
 
 def common_case(runs: list[Run]) -> None:
@@ -107,9 +151,12 @@ def paired(left: Run, right: Run) -> dict[str, Any]:
                 for r in csv_rows(run.path / "client.csv") if r["status"] == "ok"}
     a, b = successful(left), successful(right)
     ids = sorted(a.keys() & b.keys())
-    return {"runs": [str(left.path), str(right.path)], "common_successes": len(ids),
+    summaries = [metrics.summarize(r) for r in (left, right)]
+    delta = {key: summaries[1]["whole"][key] - summaries[0]["whole"][key]
+             for key in ("alloc_mem_bytes", "p99_s", "timeout", "error", "throughput_rps")}
+    return {"change_right_minus_left": delta, "runs": [str(left.path), str(right.path)], "common_successes": len(ids),
             "common_p99_s": [float(np.percentile([side[i] for i in ids], 99)) if ids else None for side in (a, b)],
-            "phases": [metrics.summarize(r) for r in (left, right)]}
+            "phases": summaries}
 
 
 def select(args: argparse.Namespace) -> None:
@@ -121,6 +168,9 @@ def select(args: argparse.Namespace) -> None:
         raise ValueError("select one full single-pod baseline and one to three tuned observations")
     if len({json.dumps(r.meta["vpa_flags"], sort_keys=True) for r in [base, *candidates]}) != len(candidates)+1:
         raise ValueError("each candidate must change the effective baseline configuration")
+    recorded = {p.resolve() for p, meta in tuning_observations(base.path.parent.parent, base.meta) if meta["setting"] == "tuned"}
+    if recorded != {r.path.resolve() for r in candidates}:
+        raise ValueError("include every measured tuning candidate for this case")
     whole = metrics.summarize(base)["whole"]
     summaries = {str(r.path): metrics.summarize(r)["whole"] for r in candidates}
     choice = decisions.select_tuned(summaries, [whole])
@@ -142,21 +192,30 @@ def contention(root: Path) -> None:
     fig, axes = plt.subplots(3, 1, sharex=True, figsize=(10, 7))
     for run in runs:
         times, sizes = metrics.allocation_steps(run)
-        axes[0].step((np.maximum(times, run.t0) - run.t0)/60, sizes / MI, where="post", label=run.meta["trace"])
+        axes[0].step(np.append((np.maximum(times, run.t0) - run.t0)/60, run.duration_s/60), np.append(sizes, sizes[-1]) / MI, where="post", label=run.meta["trace"])
         axes[1].plot((run.samples.t - run.t0)/60, run.samples.memory_bytes / MI, label=run.meta["trace"])
-        for resize in run.resizes:
+        for i, resize in enumerate(run.resizes):
+            if not run.t0 <= resize.patched_t < run.t0 + run.duration_s:
+                continue
+            allocations = {}
+            for other in runs:
+                step_times, step_sizes = metrics.allocation_steps(other)
+                allocations[other.meta["pod"]["name"]] = int(step_sizes[np.searchsorted(step_times, resize.patched_t) - 1])
             before = next((s for s in reversed(snapshots) if s["t"] <= resize.patched_t), None)
             if not before or resize.after.memory_bytes <= resize.before.memory_bytes:
                 continue
             headroom = before["allocatable_memory"] - before["allocated_memory"]
             increment = resize.after.memory_bytes - resize.before.memory_bytes
             neighbor_bytes = sum(v for k,v in before["function_requests"].items() if k != run.meta["pod"]["name"])
-            releases = [s for s in snapshots if s["t"] > resize.patched_t and
+            end = min(run.t0 + run.duration_s, run.resizes[i+1].patched_t if i+1 < len(run.resizes) else math.inf,
+                      resize.applied_t or math.inf)
+            releases = [s for s in snapshots if resize.patched_t < s["t"] <= end and
                         sum(v for k,v in s["function_requests"].items() if k != run.meta["pod"]["name"]) < neighbor_bytes]
             attempts.append({**asdict(resize), "stream": run.meta["trace"], "snapshot": before,
-                             "headroom_bytes": headroom, "increment_bytes": increment, "first_release": next(iter(releases), None),
+                             "applied_at_patch": allocations, "headroom_bytes": headroom, "increment_bytes": increment, "first_release": next(iter(releases), None),
                              "neighbor_constrained": bool(0 <= resize.patched_t-before["t"] <= 3 and
-                                 before["function_requests"].get(run.meta["pod"]["name"]) == resize.before.memory_bytes and
+                                 before["function_requests"] == allocations and
+                                 allocations[run.meta["pod"]["name"]] == resize.before.memory_bytes and
                                  headroom < increment <= headroom + neighbor_bytes and
                                  resize.after.memory_bytes <= run.meta["ceiling_bytes"] and
                                  {"Deferred","Infeasible"}.intersection(resize.issues))})

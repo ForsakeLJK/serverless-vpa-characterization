@@ -47,7 +47,7 @@ uv run vpaexp history-check BASELINE/target --upstream ./autoscaler
 ```
 
 The history check runs the pinned Go recommender on the recorded distinct Metrics API samples and writes
-the target sequences. Interval peaks in `pilot.json` are reconstructed from the available sample stream.
+the target sequences. Interval peaks in `pilot.json` use audited recommender reads when the API server supplies the response body. The report labels the fallback to independently polled samples.
 Use the OOM, restart and gap records when comparing those targets to live recommendations. Each selected
 tuning candidate is its own measured observation. Use one full replay per condition.
 
@@ -88,17 +88,17 @@ If validation fails the sizing tolerance check, rerun the sizing command with `-
 First, check that each setting can serve the first ten minutes of the trace. The tuned smoke test uses the example configuration.
 
 ```bash
-uv run vpaexp --profile full run --setting static  --window A --limit-s 600
-uv run vpaexp --profile full run --setting default --window A --limit-s 600
-uv run vpaexp --profile full run --setting tuned   --window A --limit-s 600 --config tuning/example.toml
+uv run vpaexp --profile full legacy-run --setting static  --window A --limit-s 600
+uv run vpaexp --profile full legacy-run --setting default --window A --limit-s 600
+uv run vpaexp --profile full legacy-run --setting tuned   --window A --limit-s 600 --config tuning/example.toml
 ```
 
 For the reported comparison, replay all four trace days in 24 hours per run. The static baseline holds memory fixed. Default VPA adjusts memory in place. The tuned configuration (`it2`) shortens the memory aggregation interval from six hours to five minutes.
 
 ```bash
-uv run vpaexp --profile full run --setting default --window A --rep 1
-uv run vpaexp --profile full run --setting static  --window A --rep 1
-uv run vpaexp --profile full run --setting tuned   --window A --label it2 --config tuning/it2.toml
+uv run vpaexp --profile full legacy-run --setting default --window A --rep 1
+uv run vpaexp --profile full legacy-run --setting static  --window A --rep 1
+uv run vpaexp --profile full legacy-run --setting tuned   --window A --label it2 --config tuning/it2.toml
 ```
 
 ## 4. Regenerate the window A measurements and figures
@@ -123,7 +123,7 @@ uv run vpaexp figures results/A-default-r1-20261121-124656
 Run the second candidate, `it1`, which raises the minimum memory recommendation to 2048 MB. The selection command compares both candidates against the window A static baseline using p99 latency and failed-request rate, then records its choice in `results/full/report/tuning-selection.json`.
 
 ```bash
-uv run vpaexp --profile full run --setting tuned --window A --label it1 --config tuning/it1.toml
+uv run vpaexp --profile full legacy-run --setting tuned --window A --label it1 --config tuning/it1.toml
 uv run vpaexp --profile full tune-select
 ```
 
@@ -145,11 +145,11 @@ Reuse the first default and static repetitions from step 3. Run three repetition
     baseline_reps=(1 2 3)
     if [[ "$window" == A ]]; then baseline_reps=(2 3); fi
     for rep in "${baseline_reps[@]}"; do
-      uv run vpaexp --profile full run --setting default --window "$window" --rep "$rep"
-      uv run vpaexp --profile full run --setting static  --window "$window" --rep "$rep"
+      uv run vpaexp --profile full legacy-run --setting default --window "$window" --rep "$rep"
+      uv run vpaexp --profile full legacy-run --setting static  --window "$window" --rep "$rep"
     done
     for rep in 1 2 3; do
-      uv run vpaexp --profile full run --setting tuned --window "$window" --rep "$rep" --config "tuning/$chosen.toml"
+      uv run vpaexp --profile full legacy-run --setting tuned --window "$window" --rep "$rep" --config "tuning/$chosen.toml"
     done
   done
 )
@@ -169,6 +169,6 @@ After step 2, use `--k 96 --keep-every 4` to replay every fourth arrival across 
 
 ```bash
 uv run vpaexp --profile full --k 96 --keep-every 4 size --window A --validate
-uv run vpaexp --profile full --k 96 --keep-every 4 run --setting default --window A --rep 1
+uv run vpaexp --profile full --k 96 --keep-every 4 legacy-run --setting default --window A --rep 1
 uv run vpaexp --profile full --k 96 --keep-every 4 report --window A
 ```

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+from collections.abc import Callable
 import time
 from pathlib import Path
 from typing import Any, TextIO
@@ -12,9 +13,10 @@ import aiohttp
 import numpy as np
 
 from vpaexp.trace import Floats
+from vpaexp.workload import numeric_result
 
 RESULT_TOLERANCE = 1e-9  # the tolerance SeBS's validate_output uses
-TELEMETRY = ["active", "created", "reused", "dispatch_s", "kernel_s", "cpu_s", "worker"]
+TELEMETRY = ["active", "created", "reused", "dispatch_s", "kernel_s", "cpu_s", "worker", "kernel_start", "kernel_end"]
 HEADER = ["scheduled", "sent", "completed", "status", "request_id", *TELEMETRY]  # status is ok, error or timeout; read by records.read_client_log
 
 
@@ -24,7 +26,7 @@ def run_replay(
     payload: dict[str, Any],
     timeout_s: float,
     log_path: Path,
-    expected_result: float | None = None,
+    expected_result: float | Callable[[Any], bool] | None = None,
 ) -> float:
     """Send one request per schedule entry (seconds from now). Returns the epoch time of replay start."""
     return asyncio.run(replay_async(url, schedule, payload, timeout_s, log_path, expected_result))
@@ -36,7 +38,7 @@ async def replay_async(
     payload: dict[str, Any],
     timeout_s: float,
     log_path: Path,
-    expected_result: float | None,
+    expected_result: float | Callable[[Any], bool] | None,
     origin: tuple[float, float] | None = None,
     duration_s: float | None = None,
 ) -> float:
@@ -72,7 +74,7 @@ async def _send_one(
     session: aiohttp.ClientSession,
     url: str,
     payload: dict[str, Any],
-    expected_result: float | None,
+    expected_result: float | Callable[[Any], bool] | None,
     scheduled: float,
     epoch: Any,
     out: Any,
@@ -101,8 +103,7 @@ async def _send_one(
     f.flush()
 
 
-def _result_ok(body: Any, expected: float | None) -> bool:
+def _result_ok(body: Any, expected: float | Callable[[Any], bool] | None) -> bool:
     if expected is None:
         return True
-    result = body.get("result") if isinstance(body, dict) else None
-    return isinstance(result, (int, float)) and abs(float(result) - expected) <= RESULT_TOLERANCE
+    return expected(body) if callable(expected) else numeric_result(body, expected)

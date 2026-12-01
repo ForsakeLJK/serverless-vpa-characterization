@@ -37,8 +37,10 @@ def function_server(delay_s: float = 0.0, status: int = 200, result: float = 1.0
     try:
         yield f"http://127.0.0.1:{port}/"
     finally:
+        asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=5)
         loop.call_soon_threadsafe(loop.stop)
         thread.join()
+        loop.close()
 
 
 def replay(url: str, schedule: list[float], tmp_path: Path, timeout_s: float = 2.0, expected: float | None = 1.0) -> ClientLog:
