@@ -36,7 +36,7 @@ WINDOWS = {"A": days("A", 2, 4), "B": days("B", 9, 4)}
 
 
 CAMPAIGN_WINDOWS = {
-    "single": Slice("single", 4 * DAY_S, 4 * 3600),
+    "single": Slice("single", 4 * DAY_S, DAY_S),
     "contention": Slice("contention", 2 * DAY_S + 16 * 3600, 4 * 3600),
 }
 

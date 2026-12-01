@@ -14,8 +14,12 @@ uv run vpaexp --profile full run --scenario single --workload pagerank --window 
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy tuned --config tuning/candidate.toml
 ```
 
+The single-pod commands replay all 10,717 arrivals from trace day 4 in one hour at 24×.
+Recalibrate each workload for this schedule before running either policy. The contention window uses 4×,
+and the accelerated baseline uses 96× VPA memory history in both scenarios.
+
 Create the candidate TOML after inspecting that workload’s baseline. Put the diagnosis in a top-level
-`reason` string and the changed settings in `[flags]`. Use `--limit-s 60` for a short rehearsal.
+`reason` string and the changed settings in `[flags]`. Use `--limit-s 120` for a single-pod rehearsal with 207 scheduled requests. The first arrival is at 86.16 seconds.
 Calibrate on a node with ample memory. Check isolated service, kernel time, process CPU time, worker reuse,
 dispatch, overlap and throttling in the retained probe directories. Matmul retains idle workers until pod replacement.
 Its process CPU time covers all threads and should be interpreted per invocation only in the isolated probe.

@@ -36,9 +36,9 @@ class Experiment:
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
-        if args.k < 1 or args.keep_every < 1:
+        self.k: int = K if args.k is None else args.k
+        if self.k < 1 or args.keep_every < 1:
             sys.exit("--k and --keep-every must be positive integers")
-        self.k: int = args.k
         self.keep_every: int = args.keep_every
         # The payload cost belongs to the testbed; everything else to the compression, so a
         # rehearsal (k = 96) never mixes with the k = 4 campaign in sizing, runs or reports.
@@ -392,8 +392,8 @@ def main() -> None:
     p.add_argument("--profile", default="prototype", help="cluster/<profile>.toml (prototype or full)")
     p.add_argument("--trace", choices=sorted(TRACE_INPUTS), default="target", help="Azure arrival stream to replay")
     p.add_argument("--results", default="results")
-    p.add_argument("--k", type=int, default=K,
-                   help=f"time compression factor (default {K}, the campaign). VPA durations are divided by it")
+    p.add_argument("--k", type=int,
+                   help=f"arrival compression (single: 24, contention: 4, legacy default: {K})")
     p.add_argument("--keep-every", type=int, default=1, metavar="N",
                    help="replay every Nth arrival only (default 1, all of them)")
     sub = p.add_subparsers(required=True)

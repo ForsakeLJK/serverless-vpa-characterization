@@ -17,7 +17,7 @@ from vpaexp import config, figures, metrics, rq4, sizing
 from vpaexp.cluster import Kubectl, Profile
 from vpaexp.records import Run, csv_rows, load_run
 from vpaexp.run import RunPlan, Setting, write_json
-from vpaexp.trace import CAMPAIGN_WINDOWS, Floats, K, load_arrivals, replay_schedule
+from vpaexp.trace import CAMPAIGN_WINDOWS, Floats, load_arrivals, replay_schedule
 from vpaexp.workload import Workload
 
 
@@ -29,9 +29,22 @@ def run_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
 
 
+def replay_factor(window: str) -> int:
+    """Compress the complete trace window into one wall-clock hour."""
+    return int(CAMPAIGN_WINDOWS[window].trace_duration_s // 3600)
+
+
+def validate_replay_options(args: argparse.Namespace) -> None:
+    factor = replay_factor(args.window)
+    if args.k is not None and args.k != factor:
+        raise ValueError(f"{args.window} uses --k {factor}; omit --k to use the window default")
+    if args.keep_every != 1 or args.trace != "target":
+        raise ValueError("campaign commands use complete schedules; use --stream for calibration")
+
+
 def schedule(window: str, stream: str) -> Floats:
     filename = "arrivals.txt.gz" if stream == "target" else "neighbor-arrivals.txt.gz"
-    return replay_schedule(load_arrivals(Path("data") / filename), CAMPAIGN_WINDOWS[window])
+    return replay_schedule(load_arrivals(Path("data") / filename), CAMPAIGN_WINDOWS[window], replay_factor(window))
 
 
 def fingerprint(offsets: Floats) -> str:
@@ -39,21 +52,21 @@ def fingerprint(offsets: Floats) -> str:
 
 
 def calibration_file(args: argparse.Namespace, workload: Workload, stream: str) -> Path:
-    return root_dir(args) / "calibration" / workload.calibration_key(args.profile) / f"{args.window}-{stream}.json"
+    window = f"single-{replay_factor(args.window)}x" if args.window == "single" else args.window
+    return root_dir(args) / "calibration" / workload.calibration_key(args.profile) / f"{window}-{stream}.json"
 
 
 def plan_for(folder: Path, args: argparse.Namespace, profile: Profile, workload: Workload, stream: str,
              offsets: Floats, duration: float, memory: int, service: float, setting: Setting,
              overrides: dict[str, str] | None = None, **extra: Any) -> RunPlan:
     flags = config.campaign_flags(overrides) if setting in ("default", "tuned") else None
-    return RunPlan(folder, setting, args.window, 1, K, offsets, duration,
+    return RunPlan(folder, setting, args.window, 1, replay_factor(args.window), offsets, duration,
                    config.Allocation(profile.generous.cpu_millicores, memory), 0, flags, service,
                    workload=workload, extra={"trace": stream, "schedule_hash": fingerprint(offsets), **extra})
 
 
 def calibrate(args: argparse.Namespace) -> None:
-    if args.k != 4 or args.keep_every != 1 or args.trace != "target":
-        raise ValueError("campaign commands use both fixed clocks and complete schedules; use --stream for calibration")
+    validate_replay_options(args)
     workload = Workload.load(args.workload)
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
     stream = args.stream
@@ -90,7 +103,7 @@ def calibrate(args: argparse.Namespace) -> None:
         raise ValueError("image digest changed during calibration")
     record = {"key": workload.calibration_key(profile.name), "workload": asdict(workload),
               "profile": profile.name, "machine_id": isolated.meta["machine_id"], "image_id": isolated.meta["image_id"], "cpu_m": profile.generous.cpu_millicores,
-              "window": args.window, "stream": stream, "schedule_hash": fingerprint(offsets),
+              "window": args.window, "k": replay_factor(args.window), "stream": stream, "schedule_hash": fingerprint(offsets),
               "probe": str(root), "service_s": cost.service_s, "idle_bytes": cost.baseline_mem_bytes,
               "peak_bytes": peaks.memory_bytes, "increment_bytes": peaks.memory_bytes - cost.baseline_mem_bytes,
               "peak_overlap": overlap, "observed_active": active, "kernel_overlap": kernel_overlap,
@@ -104,8 +117,7 @@ def calibrate(args: argparse.Namespace) -> None:
 
 def run(args: argparse.Namespace) -> None:
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
-    if args.k != 4 or args.keep_every != 1 or args.trace != "target":
-        raise ValueError("campaign commands use both fixed clocks and complete schedules; use --stream for calibration")
+    validate_replay_options(args)
     workload = Workload.load(args.workload)
     if args.window != args.scenario:
         raise ValueError("use the window defined for the selected scenario")
@@ -124,7 +136,10 @@ def run(args: argparse.Namespace) -> None:
     root = root_dir(args) / "runs" / run_id()
     plans = {}
     for stream in (["target", "neighbor"] if args.neighbor else ["target"]):
-        cal = json.loads(calibration_file(args, workload, stream).read_text())
+        path = calibration_file(args, workload, stream)
+        if not path.exists():
+            raise ValueError(f"Missing {path}. Run calibrate --workload {args.workload} --window {args.window} --stream {stream} first.")
+        cal = json.loads(path.read_text())
         offsets = schedule(args.window, stream)
         if (cal["key"] != workload.calibration_key(profile.name) or cal["schedule_hash"] != fingerprint(offsets)
                 or cal["cpu_m"] != profile.generous.cpu_millicores):

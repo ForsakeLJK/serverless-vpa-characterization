@@ -1,16 +1,43 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from vpaexp import campaign, config, metrics, rq4
+from vpaexp import campaign, cli, config, metrics, rq4
 from vpaexp.campaign_report import analyze
 from vpaexp.records import load_run
 from vpaexp.workload import Workload
 
 from .synthetic import scenario
+
+
+def test_single_cli_requires_full_day_calibration_and_records_24x(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workload = Workload.load("pagerank")
+    folder = tmp_path / "full/campaign/pagerank/calibration" / workload.calibration_key("full")
+    folder.mkdir(parents=True)
+    (folder / "single-target.json").write_text("{}")
+    monkeypatch.setattr(sys, "argv", ["vpaexp", "--profile", "full", "--results", str(tmp_path),
+                        "run", "--window", "single", "--scenario", "single", "--workload", "pagerank",
+                        "--policy", "baseline", "--limit-s", "120"])
+    executor = Mock(side_effect=ConnectionError("offline test cluster"))
+    monkeypatch.setattr(rq4, "execute_campaign", executor)
+    with pytest.raises(ValueError, match="single-24x-target.json"):
+        cli.main()
+    executor.assert_not_called()
+    (folder / "single-24x-target.json").write_text(json.dumps({
+        "key": workload.calibration_key("full"), "cpu_m": 30000, "service_s": .95,
+        "memory_bytes": 2048 * config.MI, "schedule_hash": campaign.fingerprint(campaign.schedule("single", "target")),
+    }))
+    with pytest.raises(ConnectionError, match="offline test cluster"):
+        cli.main()
+    plan = executor.call_args.args[1][config.APP]
+    assert (plan.k, plan.duration_s, len(plan.schedule)) == (24, 120, 207)
+    assert plan.flags == config.campaign_flags()
 
 
 @pytest.mark.parametrize("policy", ["static", "baseline"])

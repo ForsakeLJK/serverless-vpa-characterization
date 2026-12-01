@@ -1,6 +1,6 @@
 # Experiment specification for in-place VPA under bursty serverless workloads
 
-Revised 2026-12-01. This document specifies the one-hour ARM campaign. The current runner and the [earlier PageRank report](window-a/report.md) describe the previous campaign. The workload profiles, separate clocks, uncapped execution and two-pod protocol below are implementation requirements.
+Revised 2026-12-01. This document specifies the one-hour ARM campaign. The [earlier PageRank report](window-a/report.md) describes the previous campaign. The workload profiles, separate clocks, uncapped execution and two-pod protocol below are implementation requirements.
 
 ## 1. Background and research questions
 
@@ -40,9 +40,9 @@ AWARE's original segment chooses a dimension from 25, 50, 75, 100 and 125, gener
 
 ## 4. Arrival windows and replay clock
 
-Use the Azure Functions 2021 trace. Arrival time is end timestamp minus recorded duration. Days below start at day zero of the trace. Take all arrivals in each half-open interval, including ties, and preserve intervening idle time. Both single-pod workloads use exactly the same target schedule from function `cc5bb2108cc7…`. Each four-hour trace window replays at **4×** in 3,600 seconds. The VPA history clock is configured separately in section 6.2.
+Use the Azure Functions 2021 trace. Arrival time is end timestamp minus recorded duration. Days below start at day zero of the trace. Take all arrivals in each half-open interval, including ties, and preserve intervening idle time. Both single-pod workloads use exactly the same target schedule from function `cc5bb2108cc7…`. Each scenario replays its complete window in 3,600 seconds. The VPA history clock is configured separately in section 6.2.
 
-The single-pod window is **day 4, 00:00–04:00**. Its 2,483 arrivals fall into successive replay quarters of 477, 1,226, 761 and 19 requests. The busiest quarter ends halfway through the run, leaving 30 minutes to observe whether the recommendation follows demand down or retains the earlier peak. Plot minute-level offered load to distinguish short bursts from sustained demand within each quarter. Use the same window boundary even if the first arrival occurs later. Use the [target arrivals](../data/arrivals.txt.gz) and [neighbor arrivals](../data/neighbor-arrivals.txt.gz) on their original common clock.
+The single-pod window covers **all of day 4 at 24×**, from day 4 at 00:00 up to day 5 at 00:00. Divide each arrival’s offset from day-4 midnight by 24. Its 10,717 arrivals fall into successive replay quarters of 2,592, 2,284, 2,498 and 3,343 requests. The first arrival is at 86.16 replay seconds. This window exercises repeated bursts separated by quiet intervals. The busiest minute, [56, 57), has 1,082 arrivals, leaving little time to observe recovery from that final burst. Plot minute-level offered load to distinguish short bursts from sustained demand within each quarter. Use the same window boundary even if the first arrival occurs later. Use the [target arrivals](../data/arrivals.txt.gz) and [neighbor arrivals](../data/neighbor-arrivals.txt.gz) on their original common clock.
 
 ## 5. Load generator
 
@@ -65,7 +65,7 @@ Accelerate memory history **96×**. In one hour the pod spans four nominal 15-mi
 | Metrics Server resolution, recommender interval, updater interval | 15 s each |
 | In-bounds eviction lifetime threshold, post-OOM threshold, pod update threshold | 3 h, 150 s, 0.10 respectively, retained from the existing 4× controller settings |
 
-Keep CPU outside the VPA resource policy. Record the complete effective flag set. This design changes the memory history independently of the 4× workload clock. Kubelet actuation, process startup and restart delays occur in wall-clock time.
+Keep CPU outside the VPA resource policy. Record the complete effective flag set. This design changes the memory history independently of the workload clock (24× for single-pod runs, 4× for contention). Kubelet actuation, process startup and restart delays occur in wall-clock time.
 
 **Check what the acceleration preserves.** During the pilot, verify timestamps of fresh Metrics API samples and compare the largest working-set sample available to VPA in each populated interval with the one-second memory series. Record differences in memory accounting, missed peaks, the order of interval maxima, and whether an early peak continues to set the target as demand subsides. As a check on the history calculation, feed the same timestamped samples to the pinned recommender with 15-minute history settings and with upstream history settings and timestamps stretched 96×. Compare the sequence of memory targets and explain discrepancies, including OOM inputs and sample gaps. This checks how a fixed sample stream is aggregated. The live replay supplies evidence about service quality and resize latency. Limit claims about default behavior to mechanisms supported by these checks.
 

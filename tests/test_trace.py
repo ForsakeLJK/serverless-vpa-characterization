@@ -61,8 +61,12 @@ def test_windows_match_the_invocation_counts_in_the_spec() -> None:
 
 def test_campaign_replay_quarters_share_the_original_clock() -> None:
     from vpaexp.trace import CAMPAIGN_WINDOWS
-    single = replay_schedule(load_arrivals(DATA), CAMPAIGN_WINDOWS["single"])
-    assert np.bincount((single // 900).astype(int)).tolist() == [477, 1226, 761, 19]
+    from vpaexp.campaign import schedule
+    single = schedule("single", "target")
+    assert single[0] == pytest.approx(86.1573)
+    assert np.count_nonzero(single < 120) == 207
+    assert np.bincount((single // 60).astype(int)).max() == 1082
+    assert np.bincount((single // 900).astype(int)).tolist() == [2592, 2284, 2498, 3343]
     paired = CAMPAIGN_WINDOWS["contention"]
     assert len(replay_schedule(load_arrivals(DATA), paired)) == 10411
     assert len(replay_schedule(load_arrivals(DATA.with_name("neighbor-arrivals.txt.gz")), paired)) == 11464
