@@ -97,6 +97,16 @@ def clean_state(kc: Kubectl, flags: VpaFlags | None) -> None:
     for deployment in ("vpa-recommender", "vpa-updater"):
         kc.run("-n", VPA_SYSTEM_NS, "rollout", "status", f"deployment/{deployment}", "--timeout=180s",
                namespaced=False)
+    # A ready replacement can coexist with a terminating pod whose requests
+    # still appear in the node totals used for the next capacity snapshot.
+    pods = kc.json("-n", VPA_SYSTEM_NS, "get", "pods", namespaced=False)["items"]
+    retiring = [
+        "pod/" + pod["metadata"]["name"] for pod in pods
+        if pod["metadata"].get("deletionTimestamp")
+        and pod["metadata"]["name"].startswith(("vpa-recommender-", "vpa-updater-"))
+    ]
+    if retiring:
+        kc.run("-n", VPA_SYSTEM_NS, "wait", "--for=delete", *retiring, "--timeout=180s", namespaced=False)
 
 
 @contextmanager

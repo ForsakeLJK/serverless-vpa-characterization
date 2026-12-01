@@ -263,8 +263,11 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
         installed = capacity(kc, set(pods.values()))
         if sum(installed["function_requests"].values()) != startup:
             raise ValueError("startup allocations differ from sizing before replay")
-        if installed["allocatable_memory"] - installed["other_requests"] != budget:
-            raise ValueError("node requests changed during setup; verify capacity before replay")
+        installed_budget = installed["allocatable_memory"] - installed["other_requests"]
+        if installed_budget != budget:
+            write_json(root / "capacity-installed.json", installed)
+            raise ValueError(f"workload budget changed during setup: expected {budget / MI:g} MiB, "
+                             f"observed {installed_budget / MI:g} MiB; see {root / 'capacity-installed.json'}")
         if vpas:
             kc.apply(*vpas)
         try:
