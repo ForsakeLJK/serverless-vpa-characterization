@@ -40,28 +40,34 @@ def capacity(kc: Kubectl, pods: set[str] | None = None) -> dict[str, Any]:
     node, = kc.json("get", "nodes", namespaced=False)["items"]
     name = node["metadata"]["name"]
     description = kc.run("describe", "node", name, namespaced=False)
-    totals = description.partition("Allocated resources:")[2]
-    cpu = re.search(r"^\s*cpu\s+(\S+)\s", totals, re.MULTILINE)
-    memory = re.search(r"^\s*memory\s+(\S+)\s", totals, re.MULTILINE)
-    if not cpu or not memory:
-        raise ValueError("cannot read allocated resource totals from kubectl describe node")
+    # During in-place resize some kubectl clients use different request values
+    # for the node footer and the per-pod rows. Use the rows for every total.
+    table = description.partition("Non-terminated Pods:")[2].partition("Allocated resources:")[0]
+    count = re.match(r"\s*\((\d+) in total\)", table)
+    if not count:
+        raise ValueError("cannot read the non-terminated pod count from kubectl describe node")
+    memory_requests = {}
+    allocated_cpu_m = 0
+    for row in table.splitlines():
+        fields = row.split()
+        if len(fields) >= 10 and fields[3].endswith("%)"):
+            namespace, pod = fields[:2]
+            memory_requests[f"{namespace}/{pod}"] = parse_memory(fields[6])
+            allocated_cpu_m += parse_cpu(fields[2])
+    if len(memory_requests) != int(count[1]):
+        raise ValueError("incomplete non-terminated pod request table in kubectl describe node")
     alloc = node["status"]["allocatable"]
     state = {"node": name, "machine_id": node["status"]["nodeInfo"]["machineID"], "allocatable_memory": parse_memory(alloc["memory"]),
-            "allocated_memory": parse_memory(memory[1]), "allocatable_cpu_m": parse_cpu(alloc["cpu"]),
-            "allocated_cpu_m": parse_cpu(cpu[1]),
+            "allocated_memory": sum(memory_requests.values()), "allocatable_cpu_m": parse_cpu(alloc["cpu"]),
+            "allocated_cpu_m": allocated_cpu_m,
             "memory_pressure": next(c["status"] for c in node["status"]["conditions"] if c["type"] == "MemoryPressure")}
     if pods:
-        # kubectl renders effective requests by pod above the aggregate totals.
-        rows = description.partition("Non-terminated Pods:")[2].partition("Allocated resources:")[0]
-        seen = {}
-        for row in rows.splitlines():
-            fields = row.split()
-            if len(fields) >= 8 and fields[0] == kc.namespace and fields[1] in pods:
-                seen[fields[1]] = parse_memory(fields[6])
-        if set(seen) != pods:
+        functions = {f"{kc.namespace}/{pod}": pod for pod in pods}
+        if not functions.keys() <= memory_requests.keys():
             raise ValueError("missing function in node resource accounting")
-        state["function_requests"] = seen
-        state["other_requests"] = state["allocated_memory"] - sum(seen.values())
+        state["function_requests"] = {pod: memory_requests[key] for key, pod in functions.items()}
+        state["other_pod_requests"] = {key: value for key, value in memory_requests.items() if key not in functions}
+        state["other_requests"] = sum(state["other_pod_requests"].values())
     return state
 
 

@@ -17,7 +17,9 @@ def test_reservation_accounts_for_background_and_both_samplers() -> None:
             "allocatable": {"memory": "16000Mi", "cpu": "64"},
             "conditions": [{"type": "MemoryPressure", "status": "False"}]}}
     kc.json.side_effect = [{"items": []}, {"items": [node]}]
-    kc.run.side_effect = ["Allocated resources:\n  cpu  2200m (3%)\n  memory  300Mi (1%)\n",
+    kc.run.side_effect = ["Non-terminated Pods: (1 in total)\n"
+                          "  kube-system controller 2200m (3%) 3 (4%) 300Mi (1%) 500Mi (3%) 3m\n"
+                          "Allocated resources:\n  cpu  2200m (3%)\n  memory  300Mi (1%)\n",
                           json.dumps({"kubeletconfig": {"systemReserved": {"memory": "1Gi"}}})]
     plan = rq4.reservation_plan(kc)
     assert plan["effective_budget"] == (16000 - 300 - 128) * MI
@@ -82,21 +84,29 @@ def test_pair_replay_records_one_origin(tmp_path: Path, monkeypatch: pytest.Monk
         assert json.loads((plan.out_dir / "run.json").read_text())["replay_start"] == observed[0][0]
 
 
-def test_live_budget_keeps_samplers_in_background_requests() -> None:
+@pytest.mark.parametrize("target_mib", [250, 1919])
+def test_live_budget_uses_pod_rows_during_resize(target_mib: int) -> None:
     kc = Mock(namespace="vpaexp")
     kc.json.return_value = {"items": [{"metadata": {"name": "arm01"}, "status": {
-        "nodeInfo": {"machineID": "arm"}, "allocatable": {"cpu": "64", "memory": "7000Mi"},
+        "nodeInfo": {"machineID": "arm"}, "allocatable": {"cpu": "64", "memory": "8474Mi"},
         "conditions": [{"type": "MemoryPressure", "status": "False"}]}}]}
-    kc.run.return_value = """Non-terminated Pods: (3 in total)
-      vpaexp function-abc 30 (47%) 30 (47%) 250Mi (1%) 250Mi (1%) 3m
-      vpaexp function-neighbor-abc 30 (47%) 30 (47%) 400Mi (1%) 400Mi (1%) 3m
+    kc.run.return_value = f"""Non-terminated Pods: (5 in total)
+      vpaexp function-abc 30 (47%) 30 (47%) {target_mib}Mi (3%) {target_mib}Mi (3%) 3m
+      vpaexp function-neighbor-abc 30 (47%) 30 (47%) 250Mi (3%) 250Mi (3%) 3m
       vpaexp sampler 50m (0%) 0 (0%) 64Mi (0%) 0 (0%) 3m
+      vpaexp sampler-neighbor 50m (0%) 0 (0%) 64Mi (0%) 0 (0%) 3m
+      kube-system background 1200m (1%) 0 (0%) 1690Mi (20%) 0 (0%) 3m
     Allocated resources:
       cpu  60300m (94%)
-      memory 994Mi (14%)
+      memory 2318Mi (27%)
     """
     state = rq4.capacity(kc, {"function-abc", "function-neighbor-abc"})
     assert state["allocatable_memory"] - state["other_requests"] == rq4.BUDGET
+    assert state["allocated_memory"] == (1818 + 250 + target_mib) * MI
+    assert state["other_pod_requests"]["kube-system/background"] == 1690 * MI
+    kc.run.return_value = kc.run.return_value.replace("(5 in total)", "(6 in total)")
+    with pytest.raises(ValueError, match="incomplete non-terminated"):
+        rq4.capacity(kc)
 
 
 def test_constrained_preflight_waits_for_rollout_accounting(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -11,7 +11,7 @@ This research is intended for submission to the 2027 IEEE International Symposiu
 | RQ1. Which demand peaks does VPA observe, and how long do they influence its recommendation? | Align memory usage, samples available to the recommender, recommendation bounds and applied allocation across busy and quiet intervals. |
 | RQ2. How long does a memory resize take, and where does it stall? | Follow each recommendation through the pod patch and kubelet decision. |
 | RQ3. How do baseline and tuned VPA compare with generous fixed memory, and what does tuning change? | Compare each VPA policy with the workload's static control on mean applied memory, p99 latency and failures. Compare tuned and baseline VPA at the same starting allocation. |
-| RQ4. How does one pod's memory allocation constrain another pod's resize and affect service in each? | Compare isolated target controls with two live, independently driven pods sharing a fixed memory budget. |
+| RQ4. How does adding a VPA-managed neighbor affect the target pod's memory resizes and request performance? | Replay the same PageRank target alone and alongside an independently driven PageRank neighbor, with the same accelerated VPA settings and node memory budget. |
 
 Each distinct condition has one measured 60-minute replay. Comparisons describe the observed requests, resizes and allocations in that hour. The single-pod study uses one common arrival window for PageRank and matmul. The contention study uses its own window selected for overlapping demand from two functions.
 
@@ -54,7 +54,7 @@ Assign every scheduled arrival a stable request ID. Record its scheduled send, a
 
 Size the pod during the ARM workload calibration. Use measured warm service time and the fixed arrival schedule to estimate peak overlap. Exercise that overlap briefly with ample memory at the 30-core quota and record the peak container footprint, including idle workers. Use that peak plus 15%, rounded up to whole MiB, as the workload's starting memory request and limit. Check that the sizing probe succeeds and freeze the value for both VPA policies. The probe supplies a starting allocation and adds no full-window comparison run.
 
-**Single-pod static control.** After each workload’s full accelerated baseline, inspect its memory usage, applied allocation and OOMs to choose a generous fixed memory request and limit. On arm01 the profile default is 65,536 MiB (64 GiB), with 522,957 MiB reported allocatable. Override the default per workload if the baseline warrants it. A baseline that reached its limit gives a lower bound on demand. Check that the chosen request fits the node’s available workload budget at run time. Replay the same full hour with a fresh pod, identical CPU, payload, warm-up and timeout, and no VPA object. This full replay supplies the no-VPA ablation without a separate burst probe. Record the baseline run ID, fixed size, observed peak usage and headroom at that peak. Report OOMs alongside headroom when judging whether the chosen size was generous. Section 6.5 defines the separate contention controls.
+**Single-pod static control.** After each workload’s full accelerated baseline, inspect its memory usage, applied allocation and OOMs to choose a generous fixed memory request and limit. On arm01 the profile default is 65,536 MiB (64 GiB), with 522,957 MiB reported allocatable. Override the default per workload if the baseline warrants it. A baseline that reached its limit gives a lower bound on demand. Check that the chosen request fits the node’s available workload budget at run time. Replay the same full hour with a fresh pod, identical CPU, payload, warm-up and timeout, and no VPA object. This full replay supplies the no-VPA ablation without a separate burst probe. Record the baseline run ID, fixed size, observed peak usage and headroom at that peak. Report OOMs alongside headroom when judging whether the chosen size was generous.
 
 ### 6.2 Accelerated VPA baseline
 
@@ -79,22 +79,20 @@ Select settings independently for PageRank and matmul using section 7. The tuned
 
 Use `updateMode: InPlace`, `minReplicas: 1`, `controlledResources: ["memory"]` and `controlledValues: RequestsAndLimits`. Record the initial allocation, node reserve and per-object memory ceiling. Keep the ceiling identical for the two VPA policies within a case. Attribute recommendations, patches and applied resource changes to their respective pod and container.
 
-### 6.5 Two live PageRank pods sharing memory
+### 6.5 PageRank VPA target with and without a neighbor
 
-Use two single-replica Deployments and separate Services. Replay the target trace and the independent neighbor function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534` from the same time origin. Start the pilot with day 2, 16:00–20:00 at 4×. It contains 10,411 target and 11,464 neighbor arrivals. Use exactly two active workload pods in each neighbor-present condition. Give both the fixed 30-core quota, identical priority and uncapped execution.
+Replay the contention window in both conditions. Start the pilot with day 2, 16:00–20:00 at 4×, which gives 10,411 target arrivals in one hour. In the co-located run, start the neighbor's 11,464 arrivals from the same trace origin using function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`. Give each pod its own single-replica Deployment, Service and VPA object, a fixed 30-core quota, identical priority and uncapped execution.
 
 | Condition | Target | Neighbor |
 |---|---|---|
-| Isolated static control | Static | Absent |
 | Isolated VPA control | Accelerated baseline VPA | Absent |
-| Static with neighbor | Static | Accelerated baseline VPA |
 | Two VPAs | Accelerated baseline VPA | Separate accelerated baseline VPA |
 
-Size each stream's startup allocation using the calibration rule in section 6.1. In the static-target conditions the target keeps that allocation for the full hour. Calibrate a shared node memory budget that admits both pods at startup. The earlier 6,656 MiB budget is a pilot candidate. Measure the effective budget after node reservations and other pods' requests. Keep the window, budget, pod placement, per-object ceilings and starting allocations fixed across the applicable conditions.
+Size each stream's startup allocation using the calibration rule in section 6.1. Pilot a shared node memory budget that admits both pods at startup, beginning with 6,656 MiB if both allocations fit. Measure the effective budget after node reservations and other pods' requests. Keep that budget and the target's schedule, starting allocation, VPA ceiling, placement and client timeout identical across both measured runs.
 
-**Evidence of contention.** In the live pilot, identify an attempted memory increase that would fit with the requesting pod alone but cannot fit while the neighbor holds its allocation. At patch time record the requested increment, both allocations, available allocatable headroom and the kubelet's decision or reason. Check individual ceilings and other reservations. If headroom later becomes available, record the release and the pending resize outcome. If the pilot shows only simultaneous traffic, adjust the budget or choose another overlapping trace window before freezing the design. In measured runs, report the observed outcome even if every increase fits.
+**Evidence of contention.** In the co-located pilot, identify a target memory increase that would fit if the neighbor released its allocation and that the kubelet defers or declares infeasible. At patch time record the requested increment, both allocations, available allocatable headroom and the kubelet's reason. Check the target's ceiling and other reservations. If headroom later becomes available, record the release and the pending resize outcome. If the pilot shows only simultaneous traffic, adjust the budget or choose another overlapping trace window before freezing the design. In measured runs, report the observed outcome even if every increase fits.
 
-Compare the target's change from isolated to co-located operation under each policy. For the neighbor, compare service and allocation with a static target and with a VPA-managed target. Align both pods' timelines with shared headroom.
+Compare the target's applied memory, resize outcomes and delays, p99 latency, throughput and failed requests between the two runs. Use the neighbor's allocation and shared headroom at each target resize to explain where memory contention occurred.
 
 ## 7. Tuning within a case
 
@@ -111,7 +109,7 @@ Report the whole hour and its four 15-minute quarters. These reporting intervals
 | Metric | Definition |
 |---|---|
 | Request outcomes and throughput | Scheduled and sent counts, successes, timeouts and errors. Give outcome counts and fractions of requests sent, plus successes per second. Mark fractions and percentiles undefined for empty quarters. |
-| Latency | Scheduled send to completion. For the tuning p99, count timeouts at the timeout value and exclude errors. Always report failures alongside p99. Also compare latency on request IDs completed successfully by both policies being compared. |
+| Latency | Scheduled send to completion. For the tuning p99, count timeouts at the timeout value and exclude errors. Always report failures alongside p99. Also compare latency on request IDs completed successfully in both runs being compared. |
 | Memory usage, allocation and utilization | Record one-second usage, requested and kubelet-applied memory, time-weighted mean applied memory and usage divided by applied allocation. Flag gaps across restarts. |
 | VPA and resize decisions | Record target, bounds, recommendation time, pod patch time, applied time, direction, status and reason. Separate deferred or infeasible resizes, errors and attempts still outstanding at the end of the hour. |
 | CPU and worker behavior | Record CPU usage, active requests, dispatch delay, cumulative throttled time and percentage of quota periods throttled from cgroup counters. |
@@ -132,10 +130,10 @@ One command should select scenario, workload, window and policy. Store the resul
 | Measured stage | One-hour runs |
 |---|---:|
 | Single pod, two workloads × one shared window × three policies (baseline VPA, static, tuned VPA) | 6 |
-| Contention, one run for each of the four conditions in section 6.5 | 4 |
-| **Core measured replay time** | **10 h** |
+| Contention, baseline VPA target alone and with a baseline VPA neighbor | 2 |
+| **Core measured replay time** | **8 h** |
 
-For each workload, run the accelerated baseline before its static control and tuning candidates. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 10–14 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
+For each single-pod workload, run the accelerated baseline before its static control and tuning candidates. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 8–12 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
 
 ## 11. Pilot checks
 

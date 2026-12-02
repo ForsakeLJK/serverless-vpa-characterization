@@ -38,24 +38,26 @@ For contention calibrate PageRank twice with `--window contention`, once per `--
 `--stream neighbor`. On the ARM node, inspect `scripts/rq4-budget.sh plan 6656` and use
 `scripts/rq4-budget.sh apply 6656` between runs to set the candidate budget. Restore the original
 reservation with `scripts/rq4-budget.sh restore` before recalibrating. The runner checks actual capacity
-in every condition. For each of `--policy static` and `--policy baseline`, run once with the neighbor
-absent and once with `--neighbor`.
+in both conditions. After the pilot, run the target alone, then repeat with the VPA-managed neighbor
+at the same validated budget. These commands assume the pilot validated 6,656 MiB.
 
 ```sh
+uv run vpaexp --profile full run --scenario contention --window contention --workload pagerank --policy baseline --budget-mib 6656
 uv run vpaexp --profile full run --scenario contention --window contention --workload pagerank --policy baseline --neighbor --budget-mib 6656
 ```
 
 Each observation lives in a unique directory below `results/<profile>/campaign/<workload>/runs`. The
 `target` and optional `neighbor` subdirectories contain schedules, manifests, placement, raw measurements,
 quarter summaries and plots. Inspect `contention.json` with the raw decisions and shared headroom plot
-during the pilot. Adjust the reservation and repeat the pilot if the evidence is absent.
+during the pilot. Look for an attempt with `stream` equal to `target` and `neighbor_constrained`
+equal to `true`. The top-level `evidence_found` can also reflect a blocked neighbor resize. If the
+pilot lacks target-side evidence, restore the reservation before trying a different budget.
 
 ```sh
 uv run vpaexp select BASELINE/target CANDIDATE1/target CANDIDATE2/target
 uv run vpaexp compare BASELINE/target STATIC/target
 uv run vpaexp compare TUNED/target STATIC/target
 uv run vpaexp compare ISOLATED/target COLOCATED/target
-uv run vpaexp compare STATIC_TARGET/neighbor VPA_TARGET/neighbor
 git clone --branch vertical-pod-autoscaler-1.7.1 --depth 1 https://github.com/kubernetes/autoscaler.git
 uv run vpaexp history-check BASELINE/target --upstream ./autoscaler
 ```
