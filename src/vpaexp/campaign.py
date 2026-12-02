@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
+import math
 import time
 import tomllib
 import uuid
@@ -73,8 +75,7 @@ def probe_measurements(run: Run, workload: Workload) -> dict[str, Any]:
     if "db_s" in medians:
         medians["db_fraction_of_handler"] = float(np.median(
             [s["db_s"] / float(row["kernel_s"]) for row, s in zip(rows, samples)]))
-        result["backend_status_counts"] = {status: sum(s["backend_status"] == status for s in samples)
-                                           for status in sorted({s["backend_status"] for s in samples})}
+        result["backend_status_counts"] = dict(Counter(str(s["backend_status"]) for s in samples))
     if "useful_bytes" in medians:
         elapsed = float(max(run.client.completed) - min(run.client.sent))
         result["batch_elapsed_s"] = elapsed
@@ -85,16 +86,26 @@ def probe_measurements(run: Run, workload: Workload) -> dict[str, Any]:
 def check_probe_evidence(workload: Workload, calibration: dict[str, Any]) -> None:
     if not workload.measurement_fields:
         return
+    if min(calibration.get("observed_active", 0), calibration.get("kernel_overlap", 0)) < 2:
+        raise ValueError("the overlap probe must observe concurrent invocations")
     probes = calibration.get("measurements", {})
-    names = ["isolated", "overlap"] + (["cache_resident"] if workload.calibration_probe else [])
+    names = ["isolated", "overlap"] + (["cache_resident"] if workload.cache_resident_chain_bytes else [])
+    fields = set(workload.measurement_fields)
+    if "db_s" in fields:
+        fields.add("db_fraction_of_handler")
     for name in names:
         evidence = probes.get(name, {})
-        required = set(workload.measurement_fields)
-        if "db_s" in required:
-            required.add("db_fraction_of_handler")
-        if (evidence.get("requests", 0) <= 0 or not required.issubset(evidence.get("median", {}))
-                or ("useful_bytes" in required and not evidence.get("aggregate_useful_GB_s"))):
+        medians = evidence.get("median", {})
+        if (evidence.get("requests", 0) < (2 if name == "overlap" else 1)
+                or any(type(medians.get(f)) not in (float, int) or not math.isfinite(medians[f]) for f in fields)):
             raise ValueError(f"missing {name} probe evidence for {workload.name}; recalibrate")
+        if "db_s" in fields and (not 0 <= medians["db_fraction_of_handler"] <= 1
+                                 or evidence.get("backend_status_counts", {}).get("200") != evidence["requests"]):
+            raise ValueError(f"incomplete {name} probe database timings or status counts")
+        if "useful_bytes" in fields:
+            bandwidth = evidence.get("aggregate_useful_GB_s")
+            if type(bandwidth) not in (float, int) or not math.isfinite(bandwidth) or bandwidth <= 0:
+                raise ValueError(f"missing {name} probe aggregate bandwidth")
 
 
 def calibrate(args: argparse.Namespace) -> None:
@@ -116,9 +127,14 @@ def calibrate(args: argparse.Namespace) -> None:
         rq4.execute_campaign(profile, {config.APP: plan}, folder, fixed_budget=None)
         return load_run(plan.out_dir)
 
-    isolated = probe("isolated", np.arange(10., 70., 3.), 72.)
-    if np.any(isolated.client.completed[:-1] >= isolated.client.sent[1:]):
-        raise ValueError("calibration requests overlapped; increase the isolation spacing")
+    def isolated_probe(name: str, case: Workload) -> Run:
+        observation = probe(name, np.arange(10., 70., 3.), 72., case)
+        client = observation.client
+        if np.any(client.completed[:-1] >= client.sent[1:]):
+            raise ValueError(f"{name} requests overlapped; increase the isolation spacing")
+        return observation
+
+    isolated = isolated_probe("isolated", workload)
     cost = metrics.payload_cost(isolated, 10)
     overlap = max(2, sizing.offline_demand(offsets, cost).peaks.concurrency)
     measured = probe("overlap", np.full(overlap, 5.), 10.)
@@ -134,12 +150,9 @@ def calibrate(args: argparse.Namespace) -> None:
     if overlap > 1 and kernel_overlap < 2:
         raise ValueError("the overlap probe did not observe concurrent kernels")
     probes = {"isolated": isolated, "overlap": measured}
-    if workload.calibration_probe:
-        control = replace(workload, payload=workload.payload | workload.calibration_probe)
-        probes["cache_resident"] = probe("cache-resident", np.arange(10., 70., 3.), 72., control)
-        small = probes["cache_resident"].client
-        if np.any(small.completed[:-1] >= small.sent[1:]):
-            raise ValueError("cache-resident calibration requests overlapped")
+    if workload.cache_resident_chain_bytes is not None:
+        payload = workload.payload | {"chain_bytes": workload.cache_resident_chain_bytes, "cache_resident": True}
+        probes["cache_resident"] = isolated_probe("cache-resident", replace(workload, payload=payload))
     for key in ("image_id", "machine_id", "handler_context"):
         if any(run.meta.get(key) != isolated.meta.get(key) for run in probes.values()):
             raise ValueError(f"{key} changed during calibration")
@@ -158,6 +171,7 @@ def calibrate(args: argparse.Namespace) -> None:
         record["handler_context"] = isolated.meta["handler_context"]
     if workload.measurement_fields:
         record["measurements"] = {name: probe_measurements(run, workload) for name, run in probes.items()}
+    check_probe_evidence(workload, record)
     write_json(destination, record)
 
 

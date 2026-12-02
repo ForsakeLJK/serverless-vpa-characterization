@@ -1,4 +1,5 @@
 import argparse
+import csv
 import json
 import sys
 from pathlib import Path
@@ -8,10 +9,12 @@ import pytest
 
 from vpaexp import campaign, cli, config, metrics, rq4
 from vpaexp.campaign_report import analyze, paired
+from vpaexp.cluster import Profile
 from vpaexp.records import load_run
+from vpaexp.run import RunPlan
 from vpaexp.workload import Workload
 
-from .synthetic import scenario, write_run
+from .synthetic import T0, scenario, write_run
 
 
 def test_single_cli_requires_full_day_calibration_and_records_24x(
@@ -190,7 +193,7 @@ def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
     folder.mkdir(parents=True)
     path = folder / "single-24x-target.json"
     cal = {"key": workload.calibration_key("full"), "cpu_m": None, "memory_bytes": 1000 * config.MI,
-           "service_s": .025, "schedule_hash": campaign.fingerprint(offsets)}
+           "service_s": .025, "observed_active": 2, "kernel_overlap": 2, "schedule_hash": campaign.fingerprint(offsets)}
     path.write_text(json.dumps(cal))
     monkeypatch.setattr(sys, "argv", ["vpaexp", "--profile", "full", "--results", str(tmp_path),
                         "run", "--window", "single", "--scenario", "single", "--policy", "baseline",
@@ -200,13 +203,68 @@ def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
     with pytest.raises(ValueError, match="probe"):
         cli.main()
     executor.assert_not_called()
-    probes = ["isolated", "overlap"] + (["cache_resident"] if workload.calibration_probe else [])
+    probes = ["isolated", "overlap"] + (["cache_resident"] if workload.cache_resident_chain_bytes else [])
     evidence = {"requests": 2, "median": dict.fromkeys(workload.measurement_fields, 1)
                 | {"db_fraction_of_handler": .8}, "aggregate_useful_GB_s": 1.0,
                 "backend_status_counts": {"200": 2}}
+    for broken in ({"requests": 1}, {"median": dict.fromkeys(workload.measurement_fields, None)}):
+        path.write_text(json.dumps(cal | {"measurements": dict.fromkeys(probes, evidence) |
+                                          {"overlap": evidence | broken}}))
+        with pytest.raises(ValueError, match="probe"):
+            cli.main()
+        executor.assert_not_called()
     path.write_text(json.dumps(cal | {"measurements": dict.fromkeys(probes, evidence)}))
     with pytest.raises(ConnectionError):
         cli.main()
     plan = executor.call_args.args[1][config.APP]
     assert plan.workload == workload and plan.duration_s == 3600
     assert len(plan.schedule) == 10717 and plan.schedule.tolist() == offsets.tolist()
+
+
+@pytest.mark.parametrize("name", ["crud-api", "stream", "multichase"])
+def test_calibrate_cli_records_measurements_from_the_probe_batch(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workload = Workload.load(name)
+    payloads = {}
+
+    def execute(profile: Profile, plans: dict[str, RunPlan], root: Path, fixed_budget: int | None) -> None:
+        plan = plans[config.APP]
+        case = plan.workload
+        assert case is not None
+        payloads[root.name] = case.payload
+        write_run(plan.out_dir, client=[], duration_s=plan.duration_s,
+                  sampler=[(i, 1, 200, 0, 0, 0) for i in range(10)],
+                  meta={"image_id": "digest", "machine_id": "arm", "setting": "generous"})
+        samples = dict.fromkeys(case.measurement_fields, 1.)
+        if name == "crud-api":
+            samples.update(db_s=.025, backend_status=200)
+        # Match the raw data boundary used by the Kubernetes executor.
+        telemetry = ["active", "kernel_start", "kernel_end", "kernel_s", "cpu_s", "dispatch_s", "measurements"]
+        with (plan.out_dir / "client.csv").open("w", newline="") as out:
+            writer = csv.writer(out)
+            writer.writerow(["scheduled", "sent", "completed", "status", *telemetry])
+            for i, offset in enumerate(plan.schedule):
+                start = T0 + offset
+                writer.writerow([start, start, start + .125, "ok", i+1 if root.name == "overlap" else 1,
+                                 start, start + .1, .1, .01, .001, json.dumps(samples)])
+
+    monkeypatch.setattr(rq4, "execute_campaign", execute)
+    monkeypatch.setattr(sys, "argv", ["vpaexp", "--profile", "full", "--results", str(tmp_path),
+                        "calibrate", "--window", "single", "--workload", name])
+    cli.main()
+    path, = tmp_path.glob("full/campaign/*/calibration/*/single-24x-target.json")
+    record = json.loads(path.read_text())
+    overlap = record["measurements"]["overlap"]
+    assert overlap["requests"] == record["observed_active"] == record["kernel_overlap"]
+    assert record["measurements"]["isolated"]["requests"] == 20
+    assert payloads["overlap"] == payloads["isolated"] == workload.payload
+    if name == "crud-api":
+        assert overlap["median"]["db_fraction_of_handler"] == .25
+        assert overlap["backend_status_counts"] == {"200": overlap["requests"]}
+    if name == "stream":
+        assert overlap["aggregate_useful_GB_s"] == pytest.approx(overlap["requests"] / .125e9)
+    if name == "multichase":
+        assert payloads["cache-resident"] == workload.payload | {
+            "chain_bytes": workload.cache_resident_chain_bytes, "cache_resident": True}
+        assert record["measurements"]["cache_resident"]["requests"] == 20

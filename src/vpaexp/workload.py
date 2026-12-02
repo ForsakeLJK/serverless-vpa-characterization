@@ -1,7 +1,7 @@
 """Workload definitions and calibration identity for the ARM campaign."""
 
-import importlib
 import hashlib
+import importlib
 import math
 from collections.abc import Callable
 import json
@@ -22,30 +22,38 @@ class Workload:
     validator: str = "vpaexp.workload:numeric_result"
 
     environment: dict[str, str] = field(default_factory=dict)
-    calibration_probe: dict[str, Any] = field(default_factory=dict)
+    cache_resident_chain_bytes: int | None = None
     measurement_fields: list[str] = field(default_factory=list)
 
     def definition(self) -> dict[str, Any]:
         # Preserve the identity of previously calibrated profiles without optional settings.
         return {key: value for key, value in asdict(self).items()
-                if value or key not in {"environment", "calibration_probe", "measurement_fields"}}
+                if value or key not in {"environment", "cache_resident_chain_bytes", "measurement_fields"}}
 
     def validate(self, body: Any) -> bool:
         module, name = self.validator.split(":")
         check: Callable[[Any, Any], bool] = getattr(importlib.import_module(module), name)
         if not check(body, self.expected_result):
             return False
+        if not self.measurement_fields:
+            return True
         samples = body.get("measurements", {})
         return all(isinstance(samples, dict) and type(samples.get(key)) in (int, float)
                    and math.isfinite(samples[key]) for key in self.measurement_fields)
 
     @classmethod
     def load(cls, name: str) -> "Workload":
-        return cls(name, **tomllib.loads((Path("workloads") / f"{name}.toml").read_text()))
+        profile = cls(name, **tomllib.loads((Path("workloads") / f"{name}.toml").read_text()))
+        control_size = profile.cache_resident_chain_bytes
+        if control_size is not None and (profile.payload.get("cache_resident") is not False
+                                         or not 0 < control_size < profile.payload["chain_bytes"]):
+            raise ValueError("the cache-resident control must be smaller than the out-of-cache replay chain")
+        return profile
 
     def calibration_key(self, testbed: str) -> str:
         data = json.dumps([testbed, self.definition()], sort_keys=True).encode()
         return hashlib.sha256(data).hexdigest()
+
 
 def exact_result(body: Any, expected: Any) -> bool:
     return isinstance(body, dict) and type(body.get("result")) is type(expected) and body["result"] == expected

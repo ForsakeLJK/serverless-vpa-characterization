@@ -89,7 +89,9 @@ def timeline(run: Run, intervals: list[dict[str, Any]], observed: bool) -> None:
                 except json.JSONDecodeError:
                     continue  # a worker may be killed during its last write
                 if event.get("active") is not None and event.get("id") is not None:
-                    admissions.append(((event["t"] - run.t0) / 60, event["active"]))
+                    # Forked workers log their admission count after reading the request.
+                    accepted = event["t"] - event.get("dispatch", 0)
+                    admissions.append(((accepted - run.t0) / 60, event["active"]))
     if admissions:
         at, active = zip(*admissions)
         axes[4].scatter(at, active, s=2, label="active at admission")

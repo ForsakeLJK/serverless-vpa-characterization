@@ -118,7 +118,7 @@ def test_multichase_checks_both_cache_regimes_at_the_same_load_count(native_hand
     workload = Workload.load("multichase")
     payload = workload.payload | {"chain_bytes": 64 * 2048, "dereferences": 2049}
     with serve("multichase", native_handlers, EFFECTIVE_LLC_BYTES="32768") as url:
-        for config in [payload, payload | workload.calibration_probe]:
+        for config in [payload, payload | {"chain_bytes": workload.cache_resident_chain_bytes, "cache_resident": True}]:
             answer = invoke(url, config)
             assert workload.validate(answer)
             m = answer["measurements"]

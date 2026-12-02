@@ -4,6 +4,7 @@ source = "Google multichase chase_simple, counted adaptation (function/memory/mu
 measurement_fields = ["chain_bytes", "llc_min_bytes", "llc_max_bytes", "dereferences", "ns_per_load", "chase_s", "final_position", "expected_position"]
 validator = "vpaexp.workload:exact_result"
 expected_result = true
+cache_resident_chain_bytes = 16384
 
 [environment]
 FUNCTION_MODULE = "multichase"
@@ -13,7 +14,3 @@ chain_bytes = 134217728
 seed = 42
 dereferences = 4194311
 cache_resident = false
-
-[calibration_probe]
-chain_bytes = 16384
-cache_resident = true
