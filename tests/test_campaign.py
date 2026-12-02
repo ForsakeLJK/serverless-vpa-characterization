@@ -178,3 +178,35 @@ def test_static_comparison_allows_only_single_pod_memory_difference(tmp_path: Pa
     vpa.meta["scenario"] = static.meta["scenario"] = "contention"
     with pytest.raises(ValueError, match="allocation"):
         paired(vpa, static)
+
+
+@pytest.mark.parametrize("name", ["crud-api", "stream", "multichase"])
+def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workload = Workload.load(name)
+    offsets = campaign.schedule("single", "target")
+    folder = tmp_path / "full/campaign" / name / "calibration" / workload.calibration_key("full")
+    folder.mkdir(parents=True)
+    path = folder / "single-24x-target.json"
+    cal = {"key": workload.calibration_key("full"), "cpu_m": None, "memory_bytes": 1000 * config.MI,
+           "service_s": .025, "schedule_hash": campaign.fingerprint(offsets)}
+    path.write_text(json.dumps(cal))
+    monkeypatch.setattr(sys, "argv", ["vpaexp", "--profile", "full", "--results", str(tmp_path),
+                        "run", "--window", "single", "--scenario", "single", "--policy", "baseline",
+                        "--workload", name])
+    executor = Mock(side_effect=ConnectionError("offline test cluster"))
+    monkeypatch.setattr(rq4, "execute_campaign", executor)
+    with pytest.raises(ValueError, match="probe"):
+        cli.main()
+    executor.assert_not_called()
+    probes = ["isolated", "overlap"] + (["cache_resident"] if workload.calibration_probe else [])
+    evidence = {"requests": 2, "median": dict.fromkeys(workload.measurement_fields, 1)
+                | {"db_fraction_of_handler": .8}, "aggregate_useful_GB_s": 1.0,
+                "backend_status_counts": {"200": 2}}
+    path.write_text(json.dumps(cal | {"measurements": dict.fromkeys(probes, evidence)}))
+    with pytest.raises(ConnectionError):
+        cli.main()
+    plan = executor.call_args.args[1][config.APP]
+    assert plan.workload == workload and plan.duration_s == 3600
+    assert len(plan.schedule) == 10717 and plan.schedule.tolist() == offsets.tolist()

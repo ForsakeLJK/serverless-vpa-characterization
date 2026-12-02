@@ -78,7 +78,22 @@ def analyze(run: Run) -> None:
 def timeline(run: Run, intervals: list[dict[str, Any]], observed: bool) -> None:
     edges = np.arange(0, run.duration_s, 60).tolist() + [run.duration_s]
     centers = (np.array(edges[:-1]) + edges[1:]) / 120
-    fig, axes = plt.subplots(4, 1, sharex=True, figsize=(11, 9))
+    fig, axes = plt.subplots(5, 1, sharex=True, figsize=(11, 11))
+    events = run.path / "worker.jsonl"
+    admissions = []
+    if events.exists():
+        with events.open() as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # a worker may be killed during its last write
+                if event.get("active") is not None and event.get("id") is not None:
+                    admissions.append(((event["t"] - run.t0) / 60, event["active"]))
+    if admissions:
+        at, active = zip(*admissions)
+        axes[4].scatter(at, active, s=2, label="active at admission")
+
     c = run.client
     for status in ("scheduled", "ok", "timeout", "error"):
         times = c.scheduled if status == "scheduled" else c.scheduled[c.status == status]
@@ -90,6 +105,8 @@ def timeline(run: Run, intervals: list[dict[str, Any]], observed: bool) -> None:
     axes[2].plot(centers, [float(np.percentile(v,99)) if len(v) else np.nan for v in per_minute], label="p99")
     axes[3].plot((run.samples.t-run.t0)/60, run.samples.memory_bytes/MI, lw=.7, label="cgroup usage")
     t, mem = metrics.allocation_steps(run)
+    applied = mem[np.searchsorted(t, run.samples.t, side="right") - 1]
+    axes[3].plot((run.samples.t-run.t0)/60, (applied-run.samples.memory_bytes)/MI, lw=.7, label="headroom")
     axes[3].step(np.append((np.maximum(t,run.t0)-run.t0)/60, run.duration_s/60), np.append(mem,mem[-1])/MI,
                  where="post", label="applied")
     recs = run.recommendations
@@ -104,9 +121,10 @@ def timeline(run: Run, intervals: list[dict[str, Any]], observed: bool) -> None:
         axes[3].axvline((r.patched_t-run.t0)/60,color="orange",lw=.8,label="patch" if i==0 else None)
     for i,kill in enumerate(metrics.oom_kill_times(run)):
         axes[1].axvline((kill-run.t0)/60,color="red",lw=.8,label="OOM" if i==0 else None)
-    for ax,label in zip(axes,("Requests/s","Failed requests","Latency (s)","Memory (MiB)")):
+    for ax,label in zip(axes,("Requests/s","Failed requests","Latency (s)","Memory (MiB)","Active requests")):
         ax.set_ylabel(label)
-        ax.legend(loc="upper right", ncols=3, fontsize=8)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(loc="upper right", ncols=3, fontsize=8)
     axes[-1].set(xlabel="Replay time (min)", xlim=(0,run.duration_s/60))
     fig.tight_layout()
     fig.savefig(run.path / "timeline.png")

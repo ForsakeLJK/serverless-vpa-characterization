@@ -3,27 +3,25 @@
 ## One-hour ARM campaign
 
 Run from the repository root with `uv sync`. The current protocol is in [the specification](docs/spec.md).
-The setup scripts build PageRank, its cgroup sampler, and the Node.js matmul image. On an existing cluster rebuild those images
+The setup scripts build images for all five workloads and the cgroup sampler. On an existing cluster rebuild those images
 and install the audit policy before collecting data. Set the reachable NodePort host in the corresponding cluster TOML.
 Workload and sampler pods omit CPU requests and limits in every experiment on ARM and the prototype. The host schedules them across available cores. The client issues requests for the replay window and waits for every sent request to finish, including after the window ends. A connection that never finishes can keep the run open. In `client.csv`, filter `status=error` and inspect `error_kind`, `stage`, `http_status`, `exception_type`, `errno` and `detail`. Match request IDs to events in `worker.jsonl` (collected from a pod volume that survives container restarts) and timestamps to pod and EndpointSlice changes in `watch.jsonl`.
 
 On an existing ARM node configured by the earlier setup script, migrate between campaigns. Restore any active RQ4 memory-budget backup first. Remove its `10-numa.conf` drop-ins for containerd and kubelet under `/etc/systemd/system`. Remove the experiment's `reservedSystemCPUs` entry from the active kubelet configuration (normally `/var/lib/kubelet/config.yaml`) and from the saved kubeadm configuration used for upgrades. Preserve independent administrator reservations. Reboot the node in a maintenance window so the runtime and shims inherit the new affinity. Record the node's allocatable CPU and the new pod's allowed CPU and memory-node lists. Rebuild the images before recalibrating. The sampler reads the workload’s event volume under the testbed’s kubelet root, `/var/lib/kubelet`.
 
 ```sh
-sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:4 function/
-sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:2 function/matmul/
+scripts/build-workloads.sh sudo nerdctl --namespace k8s.io build
 ```
 
 ```sh
 uv run vpaexp --profile full calibrate --workload pagerank --window single
-uv run vpaexp --profile full calibrate --workload matmul --window single
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy baseline
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy static
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy tuned --config tuning/candidate.toml
 ```
 
 The single-pod commands replay all 10,717 arrivals from trace day 4 in one hour at 24×.
-Calibrate each workload for this schedule before its baseline. Repeat the three run commands for matmul with its own tuning config. The contention window uses 4×,
+Calibrate each workload for this schedule before its baseline. Repeat calibration and the three policy runs for `matmul`, `crud-api`, `stream` and `multichase`, using each workload’s own tuning config. The five baselines, five static controls, five selected tuning candidates and two contention runs total 17 measured hours. Additional tuning candidates can bring the total to 27 hours. The contention window uses 4×,
 and the accelerated baseline uses 96× VPA memory history in both scenarios.
 
 After inspecting the workload’s full baseline, run the static control at a fixed request and limit.
@@ -40,6 +38,51 @@ dispatch, overlap and throttling in the retained probe directories. Matmul retai
 Its process CPU time covers all threads and should be interpreted per invocation only in the isolated probe.
 Adjust the payload and independent reference checksum in its workload TOML and repeat calibration if dispatch dominates.
 Repeat calibration for each workload and stream after removing CPU requests. The runner checks the calibration’s CPU policy, workload identity, schedule and deployed image digest.
+
+### Preparing the additional single-pod profiles
+
+**CRUD.** Provision a CouchDB database named `shopping_cart` on a separate machine. Point
+`CART_DATABASE_URL` in `workloads/crud-api.toml` at its private, pod-reachable read endpoint.
+The profile has a reserved example hostname until configured. Keep the same backend image/version,
+resource allocation, database configuration and fixture for calibration and all three policies.
+Record the backend deployment configuration with the calibration. Use a read-only endpoint for the pods.
+On the database host, seed the new database once with an administrative account. These commands
+assume CouchDB listens on localhost and prompt for the password of the account in `COUCHDB_USER`.
+
+```sh
+db=http://127.0.0.1:5984/shopping_cart
+curl --fail-with-body --user "$COUCHDB_USER" -X PUT "$db"
+curl --fail-with-body --user "$COUCHDB_USER" -X PUT \
+  "$db/a40162ebb3f941038a452201f6930c45%3Agame-gothic" \
+  -H 'Content-Type: application/json' \
+  -d '{"cart_id":"a40162ebb3f941038a452201f6930c45","product_id":"game-gothic","name":"Gothic Game","price":42,"quantity":2}'
+```
+
+Each request reads the seeded document once. The warm-up checks its contents, revision and backend
+server header against the calibration. The isolated and overlap records include median database
+seconds and median per-request fraction of handler time. Failed reads retain the backend HTTP status
+and any Retry-After value in the error detail.
+
+**STREAM and multichase.** The defaults in the workload TOMLs are starting sizes for ARM calibration.
+The native handlers read the last-level data or unified cache size for the allowed CPUs from Linux
+sysfs. If a VM hides this topology, set `EFFECTIVE_LLC_BYTES` in the profile’s `[environment]`
+to the independently measured cache size. STREAM requires each double array to exceed the largest
+LLC. Adjust `array_length` to fit the machine with enough memory for three arrays per overlapping
+request. The single-threaded kernel reports elapsed seconds and useful decimal GB/s for Copy,
+Scale, Add and Triad. Aggregate overlap bandwidth divides total useful bytes by wall time from
+the first send to the last completion, including setup and validation.
+
+Multichase compares a cache-resident control with the replay chain using the same seed and
+dereference count. The profile uses one pointer per 64-byte slot. Adjust the two chain sizes to
+straddle the measured LLC. Inspect `measurements.isolated` and `measurements.cache_resident`
+in the calibration JSON for ns per dependent load. All three policies replay the larger chain.
+Raw per-request measurements are JSON in the `measurements` column of `client.csv`.
+
+For the PageRank capacity case, compare active workers at admission with cgroup usage, applied
+allocation, headroom and OOM events in `timeline.png`. Use the isolated service time and the
+overlap probe’s observed concurrency and peak footprint to interpret burst behavior.
+
+### Contention
 
 For contention calibrate PageRank twice with `--window contention`, once per `--stream target` and
 `--stream neighbor`. On the ARM node, inspect `scripts/rq4-budget.sh plan 6656` and use

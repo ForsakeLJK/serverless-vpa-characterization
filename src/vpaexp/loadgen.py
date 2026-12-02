@@ -19,7 +19,7 @@ from vpaexp.workload import numeric_result
 RESULT_TOLERANCE = 1e-9  # the tolerance SeBS's validate_output uses
 TELEMETRY = ["active", "created", "reused", "dispatch_s", "kernel_s", "cpu_s", "worker", "kernel_start", "kernel_end"]
 DIAGNOSTICS = ["http_status", "error_kind", "stage", "exception_type", "errno", "detail"]
-HEADER = ["scheduled", "sent", "completed", "status", "request_id", *TELEMETRY, *DIAGNOSTICS]
+HEADER = ["scheduled", "sent", "completed", "status", "request_id", *TELEMETRY, "measurements", *DIAGNOSTICS]
 
 
 def run_replay(
@@ -83,7 +83,7 @@ async def _send_one(
     loop = asyncio.get_running_loop()
     sent = loop.time()
     if end is not None and sent >= end:
-        out.writerow([f"{scheduled:.6f}", "nan", "nan", "unsent", request_id, *(None for _ in TELEMETRY + DIAGNOSTICS)])
+        out.writerow([f"{scheduled:.6f}", "nan", "nan", "unsent", request_id, *(None for _ in HEADER[5:])])
         f.flush()
         return
     body: Any = {}
@@ -121,6 +121,7 @@ async def _send_one(
             error_kind = "transport"
     out.writerow([f"{scheduled:.6f}", f"{epoch(sent):.6f}", f"{epoch(loop.time()):.6f}", status, request_id,
                   *(body.get(k) if isinstance(body, dict) else None for k in TELEMETRY),
+                  json.dumps(body["measurements"]) if isinstance(body, dict) and "measurements" in body else None,
                   http_status, error_kind, stage if error_kind else None, exception_type, error_number, detail])
     f.flush()
 

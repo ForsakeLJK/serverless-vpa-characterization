@@ -7,7 +7,7 @@ import json
 import time
 import tomllib
 import uuid
-from dataclasses import asdict
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -65,19 +65,53 @@ def plan_for(folder: Path, args: argparse.Namespace, workload: Workload, stream:
                    workload=workload, extra={"trace": stream, "schedule_hash": fingerprint(offsets), **extra})
 
 
+def probe_measurements(run: Run, workload: Workload) -> dict[str, Any]:
+    rows = csv_rows(run.path / "client.csv")
+    samples = [json.loads(row["measurements"]) for row in rows]
+    medians = {field: float(np.median([s[field] for s in samples])) for field in workload.measurement_fields}
+    result: dict[str, Any] = {"requests": len(rows), "median": medians}
+    if "db_s" in medians:
+        medians["db_fraction_of_handler"] = float(np.median(
+            [s["db_s"] / float(row["kernel_s"]) for row, s in zip(rows, samples)]))
+        result["backend_status_counts"] = {status: sum(s["backend_status"] == status for s in samples)
+                                           for status in sorted({s["backend_status"] for s in samples})}
+    if "useful_bytes" in medians:
+        elapsed = float(max(run.client.completed) - min(run.client.sent))
+        result["batch_elapsed_s"] = elapsed
+        result["aggregate_useful_GB_s"] = sum(s["useful_bytes"] for s in samples) / elapsed / 1e9
+    return result
+
+
+def check_probe_evidence(workload: Workload, calibration: dict[str, Any]) -> None:
+    if not workload.measurement_fields:
+        return
+    probes = calibration.get("measurements", {})
+    names = ["isolated", "overlap"] + (["cache_resident"] if workload.calibration_probe else [])
+    for name in names:
+        evidence = probes.get(name, {})
+        required = set(workload.measurement_fields)
+        if "db_s" in required:
+            required.add("db_fraction_of_handler")
+        if (evidence.get("requests", 0) <= 0 or not required.issubset(evidence.get("median", {}))
+                or ("useful_bytes" in required and not evidence.get("aggregate_useful_GB_s"))):
+            raise ValueError(f"missing {name} probe evidence for {workload.name}; recalibrate")
+
+
 def calibrate(args: argparse.Namespace) -> None:
     validate_replay_options(args)
     workload = Workload.load(args.workload)
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
     stream = args.stream
+    if args.window == "contention" and workload.name != "pagerank":
+        raise ValueError("the contention window requires PageRank")
     if stream == "neighbor" and args.window != "contention":
         raise ValueError("the neighbor uses the contention window")
     root = root_dir(args) / "probes" / run_id()
     destination = calibration_file(args, workload, stream)
     offsets = schedule(args.window, stream)
-    def probe(name: str, sends: Floats, duration: float) -> Run:
+    def probe(name: str, sends: Floats, duration: float, case: Workload = workload) -> Run:
         folder = root / name
-        plan = plan_for(folder / "target", args, workload, stream, sends, duration,
+        plan = plan_for(folder / "target", args, case, stream, sends, duration,
                         profile.generous.memory_bytes, 12, "generous")
         rq4.execute_campaign(profile, {config.APP: plan}, folder, fixed_budget=None)
         return load_run(plan.out_dir)
@@ -86,7 +120,7 @@ def calibrate(args: argparse.Namespace) -> None:
     if np.any(isolated.client.completed[:-1] >= isolated.client.sent[1:]):
         raise ValueError("calibration requests overlapped; increase the isolation spacing")
     cost = metrics.payload_cost(isolated, 10)
-    overlap = sizing.offline_demand(offsets, cost).peaks.concurrency
+    overlap = max(2, sizing.offline_demand(offsets, cost).peaks.concurrency)
     measured = probe("overlap", np.full(overlap, 5.), 10.)
     peaks = metrics.measured_peaks(measured)
     rows = csv_rows(measured.path / "client.csv")
@@ -99,9 +133,17 @@ def calibrate(args: argparse.Namespace) -> None:
     kernel_overlap = int(np.max(np.cumsum([delta for _, delta in events])))
     if overlap > 1 and kernel_overlap < 2:
         raise ValueError("the overlap probe did not observe concurrent kernels")
-    if measured.meta["image_id"] != isolated.meta["image_id"]:
-        raise ValueError("image digest changed during calibration")
-    record = {"key": workload.calibration_key(profile.name), "workload": asdict(workload),
+    probes = {"isolated": isolated, "overlap": measured}
+    if workload.calibration_probe:
+        control = replace(workload, payload=workload.payload | workload.calibration_probe)
+        probes["cache_resident"] = probe("cache-resident", np.arange(10., 70., 3.), 72., control)
+        small = probes["cache_resident"].client
+        if np.any(small.completed[:-1] >= small.sent[1:]):
+            raise ValueError("cache-resident calibration requests overlapped")
+    for key in ("image_id", "machine_id", "handler_context"):
+        if any(run.meta.get(key) != isolated.meta.get(key) for run in probes.values()):
+            raise ValueError(f"{key} changed during calibration")
+    record = {"key": workload.calibration_key(profile.name), "workload": workload.definition(),
               "profile": profile.name, "machine_id": isolated.meta["machine_id"], "image_id": isolated.meta["image_id"], "cpu_m": None,
               "window": args.window, "k": replay_factor(args.window), "stream": stream, "schedule_hash": fingerprint(offsets),
               "probe": str(root), "service_s": cost.service_s, "idle_bytes": cost.baseline_mem_bytes,
@@ -112,6 +154,10 @@ def calibrate(args: argparse.Namespace) -> None:
               "median_dispatch_s": float(np.median([float(r["dispatch_s"]) for r in csv_rows(isolated.path / "client.csv")])),
               "median_kernel_s": float(np.median([float(r["kernel_s"]) for r in csv_rows(isolated.path / "client.csv")])),
               "overlap_summary": metrics.summarize(measured)["whole"]}
+    if isolated.meta.get("handler_context") is not None:
+        record["handler_context"] = isolated.meta["handler_context"]
+    if workload.measurement_fields:
+        record["measurements"] = {name: probe_measurements(run, workload) for name, run in probes.items()}
     write_json(destination, record)
 
 
@@ -147,6 +193,7 @@ def run(args: argparse.Namespace) -> None:
         if (cal["key"] != workload.calibration_key(profile.name) or cal["schedule_hash"] != fingerprint(offsets)
                 or "cpu_m" not in cal or cal["cpu_m"] is not None):
             raise ValueError("calibration does not match the workload, schedule or CPU policy. Recalibrate without CPU requests or limits.")
+        check_probe_evidence(workload, cal)
         setting: Setting = "default" if stream == "neighbor" or args.policy == "baseline" else args.policy
         memory = cal["memory_bytes"]
         provenance = {}

@@ -1,0 +1,17 @@
+image = "vpaexp-crud-api:1"
+runtime = "python:3.12.8 / CouchDB HTTP API"
+source = "SeBS@089e5c6ccece0b4d9508e08eee80cf3527590c4f / 130.crud-api test"
+measurement_fields = ["backend_status", "db_s"]
+validator = "vpaexp.workload:exact_result"
+expected_result = [{cart_id = "a40162ebb3f941038a452201f6930c45", product_id = "game-gothic", name = "Gothic Game", price = 42, quantity = 2}]
+
+[environment]
+# Set to the off-node database before calibration. The database must allow reads from the pod.
+CART_DATABASE_URL = "http://crud-db.example.invalid:5984/shopping_cart"
+
+[payload]
+size = "test"
+[[payload.requests]]
+route = "GET /cart/{id}"
+path = {id = "game-gothic"}
+body = {cart = "a40162ebb3f941038a452201f6930c45"}

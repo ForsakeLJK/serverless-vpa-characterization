@@ -1,0 +1,14 @@
+image = "vpaexp-memory:1"
+runtime = "python:3.12.8 / single-threaded native C"
+source = "STREAM Copy/Scale/Add/Triad (function/memory/stream.c, sha256:cd3c2fd2d63dee519108535872cd8f1fdaf741bef69add3c4f1d922ff7c437f5)"
+measurement_fields = ["array_bytes", "llc_bytes", "useful_bytes", "copy_s", "copy_GB_s", "scale_s", "scale_GB_s", "add_s", "add_GB_s", "triad_s", "triad_GB_s"]
+validator = "vpaexp.workload:exact_result"
+expected_result = true
+
+[environment]
+FUNCTION_MODULE = "stream"
+
+[payload]
+array_length = 16777216
+iterations = 5
+threads = 1

@@ -205,6 +205,8 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             urls[app] = urlunsplit(base._replace(netloc=base.netloc.rsplit(":", 1)[0] + f":{port}"))
             workload = plan.workload or Workload.load("pagerank")
             dep = config.deployment_manifest(profile.namespace, workload.image, plan.allocation, plan.concurrency_cap, app)
+            container = dep["spec"]["template"]["spec"]["containers"][0]
+            container["env"].extend({"name": k, "value": v} for k, v in workload.environment.items())
             service = config.service_manifest(profile.namespace, app, port)
             kc.apply(dep, service)
             kc.run("rollout", "status", f"deployment/{app}", "--timeout=180s")
@@ -235,8 +237,12 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             req = urllib.request.Request(urls[app], data=json.dumps(workload.payload).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=120) as resp:
-                if not workload.validate(json.load(resp)):
+                warmup = json.load(resp)
+                if not workload.validate(warmup):
                     raise ValueError(f"{app}: incorrect warmup result")
+            context = warmup.get("calibration_context")
+            if calibration and context != calibration.get("handler_context"):
+                raise ValueError(f"{app}: handler environment differs from calibration")
             with (plan.out_dir / "schedule.csv").open("w") as schedule_file:
                 writer = csv.writer(schedule_file)
                 writer.writerow(["request_id", "offset_s"])
@@ -249,7 +255,7 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
                 "setting": plan.setting, "window": plan.slice_name, "rep": plan.rep, "profile": profile.name, "k": plan.k,
                 "replay_start": None, "replay_duration_s": plan.duration_s, "phase_boundary_s": plan.phase_boundary_s,
                 "requests_scheduled": len(plan.schedule), "timeout_s": None,
-                "payload": workload.payload, "workload": asdict(workload), "campaign": True,
+                "payload": workload.payload, "workload": workload.definition(), "handler_context": context, "campaign": True,
                 "machine_id": before["machine_id"], "ready_at": ready_at, "cpu_max": quotas[cid], "setup_start": setup_start,
                 "image_id": image_id, "ceiling_bytes": ceiling,
                 "configured_reserve_bytes": profile.system_reserve_memory_bytes,

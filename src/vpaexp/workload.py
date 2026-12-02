@@ -2,10 +2,11 @@
 
 import importlib
 import hashlib
+import math
 from collections.abc import Callable
 import json
 import tomllib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,18 +21,35 @@ class Workload:
     expected_result: Any
     validator: str = "vpaexp.workload:numeric_result"
 
+    environment: dict[str, str] = field(default_factory=dict)
+    calibration_probe: dict[str, Any] = field(default_factory=dict)
+    measurement_fields: list[str] = field(default_factory=list)
+
+    def definition(self) -> dict[str, Any]:
+        # Preserve the identity of previously calibrated profiles without optional settings.
+        return {key: value for key, value in asdict(self).items()
+                if value or key not in {"environment", "calibration_probe", "measurement_fields"}}
+
     def validate(self, body: Any) -> bool:
         module, name = self.validator.split(":")
         check: Callable[[Any, Any], bool] = getattr(importlib.import_module(module), name)
-        return check(body, self.expected_result)
+        if not check(body, self.expected_result):
+            return False
+        samples = body.get("measurements", {})
+        return all(isinstance(samples, dict) and type(samples.get(key)) in (int, float)
+                   and math.isfinite(samples[key]) for key in self.measurement_fields)
 
     @classmethod
     def load(cls, name: str) -> "Workload":
         return cls(name, **tomllib.loads((Path("workloads") / f"{name}.toml").read_text()))
 
     def calibration_key(self, testbed: str) -> str:
-        data = json.dumps([testbed, asdict(self)], sort_keys=True).encode()
+        data = json.dumps([testbed, self.definition()], sort_keys=True).encode()
         return hashlib.sha256(data).hexdigest()
+
+def exact_result(body: Any, expected: Any) -> bool:
+    return isinstance(body, dict) and type(body.get("result")) is type(expected) and body["result"] == expected
+
 
 def numeric_result(body: Any, expected: float) -> bool:
     value = body.get("result") if isinstance(body, dict) else None
