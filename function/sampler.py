@@ -7,6 +7,7 @@ memory.events (cgroup v2) and appends one CSV row. Counters are written as read 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -22,6 +23,23 @@ def find_cgroup(root: str, container_id: str) -> str:
             if cid in d:
                 return os.path.join(dirpath, d)
     raise FileNotFoundError(f"no cgroup directory for container {cid} under {root}")
+
+
+def check_cpu_quota(root: Path, container_id: str) -> str | None:
+    """Check the container and its ancestors through the host cgroup mount."""
+    group = Path(find_cgroup(str(root), container_id))
+    leaf_quota = None
+    for path in (group, *group.parents):
+        quota = path / "cpu.max"
+        if quota.exists():
+            value = quota.read_text().strip()
+            if value.split()[0] != "max":
+                raise ValueError(f"{quota} imposes CPU quota {value}")
+            if path == group:
+                leaf_quota = value
+        if path == root:
+            break
+    return leaf_quota
 
 
 def newest_container(pod_cgroup: str, not_this: str) -> str | None:
@@ -64,12 +82,19 @@ def sample(cgroup: str) -> str:
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--cgroup-root", default="/sys/fs/cgroup")
-    p.add_argument("--container-id", required=True)
-    p.add_argument("--out", required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--container-id")
+    mode.add_argument("--check-cpu", nargs="+", metavar="CONTAINER_ID")
+    p.add_argument("--out")
     p.add_argument("--identity-file", type=Path)
     p.add_argument("--interval", type=float, default=1.0)
     args = p.parse_args()
 
+    if args.check_cpu:
+        print(json.dumps({cid: check_cpu_quota(Path(args.cgroup_root), cid) for cid in args.check_cpu}))
+        return 0
+    if not args.out:
+        p.error("--container-id requires --out")
     identity = args.container_id
     cgroup = find_cgroup(args.cgroup_root, identity)
     pod_cgroup = os.path.dirname(cgroup)

@@ -56,12 +56,12 @@ def calibration_file(args: argparse.Namespace, workload: Workload, stream: str) 
     return root_dir(args) / "calibration" / workload.calibration_key(args.profile) / f"{window}-{stream}.json"
 
 
-def plan_for(folder: Path, args: argparse.Namespace, profile: Profile, workload: Workload, stream: str,
+def plan_for(folder: Path, args: argparse.Namespace, workload: Workload, stream: str,
              offsets: Floats, duration: float, memory: int, service: float, setting: Setting,
              overrides: dict[str, str] | None = None, **extra: Any) -> RunPlan:
     flags = config.campaign_flags(overrides) if setting in ("default", "tuned") else None
     return RunPlan(folder, setting, args.window, 1, replay_factor(args.window), offsets, duration,
-                   config.Allocation(profile.generous.cpu_millicores, memory), 0, flags, service,
+                   config.Allocation(None, memory), 0, flags, service,
                    workload=workload, extra={"trace": stream, "schedule_hash": fingerprint(offsets), **extra})
 
 
@@ -77,7 +77,7 @@ def calibrate(args: argparse.Namespace) -> None:
     offsets = schedule(args.window, stream)
     def probe(name: str, sends: Floats, duration: float) -> Run:
         folder = root / name
-        plan = plan_for(folder / "target", args, profile, workload, stream, sends, duration,
+        plan = plan_for(folder / "target", args, workload, stream, sends, duration,
                         profile.generous.memory_bytes, 12, "generous")
         rq4.execute_campaign(profile, {config.APP: plan}, folder, fixed_budget=None)
         return load_run(plan.out_dir)
@@ -102,7 +102,7 @@ def calibrate(args: argparse.Namespace) -> None:
     if measured.meta["image_id"] != isolated.meta["image_id"]:
         raise ValueError("image digest changed during calibration")
     record = {"key": workload.calibration_key(profile.name), "workload": asdict(workload),
-              "profile": profile.name, "machine_id": isolated.meta["machine_id"], "image_id": isolated.meta["image_id"], "cpu_m": profile.generous.cpu_millicores,
+              "profile": profile.name, "machine_id": isolated.meta["machine_id"], "image_id": isolated.meta["image_id"], "cpu_m": None,
               "window": args.window, "k": replay_factor(args.window), "stream": stream, "schedule_hash": fingerprint(offsets),
               "probe": str(root), "service_s": cost.service_s, "idle_bytes": cost.baseline_mem_bytes,
               "peak_bytes": peaks.memory_bytes, "increment_bytes": peaks.memory_bytes - cost.baseline_mem_bytes,
@@ -145,8 +145,8 @@ def run(args: argparse.Namespace) -> None:
         cal = json.loads(path.read_text())
         offsets = schedule(args.window, stream)
         if (cal["key"] != workload.calibration_key(profile.name) or cal["schedule_hash"] != fingerprint(offsets)
-                or cal["cpu_m"] != profile.generous.cpu_millicores):
-            raise ValueError("calibration does not match the workload, schedule and CPU request")
+                or "cpu_m" not in cal or cal["cpu_m"] is not None):
+            raise ValueError("calibration does not match the workload, schedule or CPU policy. Recalibrate without CPU requests or limits.")
         setting: Setting = "default" if stream == "neighbor" or args.policy == "baseline" else args.policy
         memory = cal["memory_bytes"]
         provenance = {}
@@ -159,7 +159,7 @@ def run(args: argparse.Namespace) -> None:
                     raise ValueError("run a full single-pod baseline with this workload and calibration before static")
                 provenance["baseline_run_id"] = baselines[-1].parent.name
         plans[config.APP if stream == "target" else rq4.NEIGHBOR] = plan_for(
-            root / stream, args, profile, workload, stream, offsets[offsets < duration], duration,
+            root / stream, args, workload, stream, offsets[offsets < duration], duration,
             memory, cal["service_s"], setting, tuning.get("flags"),
             calibration=cal, scenario=args.scenario, neighbor=args.neighbor, tuning=tuning, **provenance)
     rq4.execute_campaign(profile, plans, root, args.budget_mib * config.MI if args.scenario == "contention" else None)

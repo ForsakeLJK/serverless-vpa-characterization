@@ -145,7 +145,7 @@ def _summarize(run: Run, a: float, b: float) -> Summary:
     out["cpu_throttled_s"] = float(np.sum(s.throttled_s[m]))
     periods = float(np.sum(s.cpu_periods[m]))
     throttled_periods = float(np.sum(s.cpu_throttled_periods[m]))
-    out["cpu_throttled_period_pct"] = 100 * throttled_periods / periods if periods else 0.0
+    out["cpu_throttled_period_pct"] = 100 * throttled_periods / periods if periods else float("nan")
 
     # Like a sample, a kill or restart at the phase boundary belongs to the phase that ends there.
     kills = oom_kill_times(run)

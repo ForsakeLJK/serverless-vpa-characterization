@@ -82,11 +82,8 @@ class VpaFlags:
 
 @dataclass(frozen=True)
 class Allocation:
-    cpu_millicores: int
+    cpu_millicores: int | None  # Populated when reading historical runs with a CPU request.
     memory_bytes: int
-
-    def resources(self) -> dict[str, str]:
-        return {"cpu": f"{self.cpu_millicores}m", "memory": f"{self.memory_bytes // MI}Mi"}
 
 
 def go_duration(seconds: float) -> str:
@@ -154,8 +151,7 @@ def updater_args(flags: VpaFlags) -> list[str]:
 
 def deployment_manifest(namespace: str, image: str, allocation: Allocation, concurrency_cap: int, app: str = APP,
                         *, legacy: bool = False) -> dict[str, Any]:
-    requests = allocation.resources()
-    limits = requests.copy() if legacy else {"memory": requests["memory"]}
+    memory = {"memory": f"{allocation.memory_bytes // MI}Mi"}
     labels = {"app": app}
     manifest: dict[str, Any] = {
         "apiVersion": "apps/v1",
@@ -175,9 +171,8 @@ def deployment_manifest(namespace: str, image: str, allocation: Allocation, conc
                             "image": image,
                             "imagePullPolicy": "IfNotPresent",
                             "ports": [{"containerPort": FUNCTION_PORT}, {"containerPort": HEALTH_PORT}],
-                            "resources": {"requests": requests, "limits": limits},
+                            "resources": {"requests": memory, "limits": memory.copy()},
                             "resizePolicy": [
-                                {"resourceName": "cpu", "restartPolicy": "NotRequired"},
                                 {"resourceName": "memory", "restartPolicy": "NotRequired"},
                             ],
                             "readinessProbe": {"httpGet": {"path": "/", "port": HEALTH_PORT}, "periodSeconds": 2},
@@ -210,7 +205,7 @@ def service_manifest(namespace: str, app: str = APP, node_port: int = NODE_PORT)
 
 
 def vpa_manifest(namespace: str, max_memory_bytes: int, app: str = APP) -> dict[str, Any]:
-    """VPA controls memory only (section 6.4); the pod's CPU stays at its fixed, generous value."""
+    """VPA controls memory only (section 6.4)."""
     return {
         "apiVersion": "autoscaling.k8s.io/v1",
         "kind": "VerticalPodAutoscaler",
@@ -250,7 +245,7 @@ def sampler_manifest(namespace: str, image: str, container_id: str, name: str = 
                     "imagePullPolicy": "IfNotPresent",
                     "command": ["python", "/app/sampler.py", "--cgroup-root", "/host-cgroup",
                                 "--container-id", container_id, "--out", "/data/sampler.csv"],
-                    "resources": {"requests": {"cpu": "50m", "memory": f"{memory_mib}Mi"}},
+                    "resources": {"requests": {"memory": f"{memory_mib}Mi"}},
                     "volumeMounts": [
                         {"name": "cgroup", "mountPath": "/host-cgroup", "readOnly": True},
                         {"name": "data", "mountPath": "/data"},

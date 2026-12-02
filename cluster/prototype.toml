@@ -1,7 +1,7 @@
 # Prototype testbed: Mac, minikube profile vpa-serverless (vfkit VM, 4 vCPU, 8 GB). Spec section 2.
 context = "vpa-serverless"
 namespace = "vpaexp"
-image = "vpaexp-pagerank:3"
+image = "vpaexp-pagerank:4"
 
 # NodePort on the VM. Check the address with: minikube -p vpa-serverless ip
 function_url = "http://192.168.64.8:30080/"
@@ -9,10 +9,7 @@ function_url = "http://192.168.64.8:30080/"
 # The prototype API server writes its audit log to stdout (scripts/setup-prototype.sh).
 audit_log_cmd = ["kubectl", "--context", "vpa-serverless", "-n", "kube-system", "logs", "kube-apiserver-vpa-serverless", "--since=3h"]
 
-# CPU: fixed for every run (VPA controls memory only). Memory: the limit for sizing replays
-# and the cap on the prototype's initial allocation.
-# System pods on the 4-vCPU VM already request about 1.2 CPU, so 2.5 is what fits.
-generous_cpu_millicores = 1000
+# Memory limit for sizing replays and cap on the prototype’s initial allocation.
 generous_memory_mib = 4096
 
 # maxAllowed = node allocatable minus this reserve. [verify value]

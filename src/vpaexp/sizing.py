@@ -49,7 +49,7 @@ class Demand:
 
 @dataclass(frozen=True)
 class Sizing:
-    """The static memory allocation and the concurrency cap. CPU is fixed by the cluster profile."""
+    """The static memory allocation and the concurrency cap."""
 
     memory_bytes: int
     concurrency_cap: int

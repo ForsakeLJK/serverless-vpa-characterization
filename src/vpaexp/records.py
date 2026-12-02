@@ -44,9 +44,10 @@ def parse_memory(q: str) -> int:
 
 
 def _allocation(quantities: dict[str, str] | None) -> Allocation | None:
-    if not quantities or "cpu" not in quantities or "memory" not in quantities:
+    if not quantities or "memory" not in quantities:
         return None
-    return Allocation(parse_cpu(quantities["cpu"]), parse_memory(quantities["memory"]))
+    cpu = parse_cpu(quantities["cpu"]) if "cpu" in quantities else None
+    return Allocation(cpu, parse_memory(quantities["memory"]))
 
 
 def _memory(quantities: dict[str, str] | None) -> int | None:

@@ -23,7 +23,7 @@ Each distinct condition has one measured 60-minute replay. Comparisons describe 
 | Software | Kubernetes v1.37.0, VPA 1.7.1 | Kubernetes v1.37.0, containerd, stock kubelet, VPA 1.7.1 |
 | Placement | Client on host, function in VM | Host scheduling across available CPUs and NUMA nodes |
 
-Campaign workload containers keep their CPU scheduling request (30 CPUs on ARM, one on the prototype) and omit the CPU limit. Workloads, client and collectors use the host's available CPUs. The experiment imposes no CPU affinity, NUMA memory binding or NUMA-specific CPU reservation. Record effective placement, cgroup quota and throttling as observations. Calibrate under this policy before sizing memory. Use equal memory requests and limits, one replica per Deployment and in-place memory resizing. VPA controls memory only.
+Every experiment pod, including workload and sampler pods, omits `requests.cpu` and `limits.cpu` at both pod and container level. Apply this policy on ARM and the prototype during calibration, pilots and all measured runs. Workloads, client and collectors use the host's available CPUs. The experiment imposes no CPU affinity, NUMA memory binding or NUMA-specific CPU reservation. Record effective placement, cgroup quota and throttling as observations. Calibrate under this CPU policy before sizing memory. Use equal memory requests and limits, one replica per Deployment and in-place memory resizing. VPA controls memory only.
 
 ## 3. Workloads and the single-pod runner
 
@@ -81,18 +81,20 @@ Use `updateMode: InPlace`, `minReplicas: 1`, `controlledResources: ["memory"]` a
 
 ### 6.5 PageRank VPA target with and without a neighbor
 
-Replay the contention window in both conditions. Start the pilot with day 2, 16:00–20:00 at 4×, which gives 10,411 target arrivals in one hour. In the co-located run, start the neighbor's 11,464 arrivals from the same trace origin using function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`. Give each pod its own single-replica Deployment, Service and VPA object, identical priority and unrestricted CPU use.
+Replay the contention window in both conditions. Start the pilot with day 2, 16:00–20:00 at 4×, which gives 10,411 target arrivals in one hour. In the co-located run, start the neighbor's 11,464 arrivals from the same trace origin using function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`. Give each workload its own single-replica Deployment, Service and memory-only VPA object. Give both workloads equal priority.
 
 | Condition | Target | Neighbor |
 |---|---|---|
 | Isolated VPA control | Accelerated baseline VPA | Absent |
 | Two VPAs | Accelerated baseline VPA | Separate accelerated baseline VPA |
 
-Size each stream's startup allocation using the calibration rule in section 6.1. Pilot a shared node memory budget that admits both pods at startup, beginning with 6,656 MiB if both allocations fit. Measure the effective budget after node reservations and other pods' requests. Keep that budget and the target's schedule, starting allocation, VPA ceiling and CPU policy identical across both measured runs.
+**CPU policy.** Use the shared CPU policy in section 2 for both the target-alone and paired conditions. Each workload can use available node CPUs and competes for CPU time during overlapping bursts.
+
+**Shared memory budget.** Size each stream’s starting memory request and limit using section 6.1. Pilot a budget of 6,656 MiB if both starting allocations fit. Set the kubelet memory reservation so that node allocatable memory minus the requests of all other pods, including samplers, leaves this budget for the PageRank workloads together. Keep the total sampler memory request equal across conditions. Verify the effective budget before each replay and hold the pilot-selected value fixed. At each resize, headroom is this budget minus the memory already allocated to the target and any neighbor. Keep the target’s schedule, starting allocation, VPA ceiling and CPU policy identical across both measured runs.
 
 **Evidence of contention.** In the co-located pilot, identify a target memory increase that would fit if the neighbor released its allocation and that the kubelet defers or declares infeasible. At patch time record the requested increment, both allocations, available allocatable headroom and the kubelet's reason. Check the target's ceiling and other reservations. If headroom later becomes available, record the release and the pending resize outcome. If the pilot shows only simultaneous traffic, adjust the budget or choose another overlapping trace window before freezing the design. In measured runs, report the observed outcome even if every increase fits.
 
-Compare the target's applied memory, resize outcomes and delays, p99 latency, throughput and failed requests between the two runs. Use the neighbor's allocation and shared headroom at each target resize to explain where memory contention occurred.
+Compare the target's applied memory, resize outcomes and delays, p99 latency, throughput and failed requests between the two runs. Attribute a blocked resize to the neighbor using the headroom and kubelet evidence above. The latency and throughput comparison measures the overall effect of adding the neighbor. Report node CPU pressure and each workload’s CPU use alongside those outcomes because the workloads also compete for execution time.
 
 ## 7. Tuning within a case
 
@@ -112,7 +114,7 @@ Report the whole hour and its four 15-minute quarters. These reporting intervals
 | Latency | Scheduled send to completion. Compute tuning p99 from validated successes, including responses received during drain. Always report failures alongside p99. Also compare latency on request IDs completed successfully in both runs being compared. |
 | Memory usage, allocation and utilization | Record one-second usage, requested and kubelet-applied memory, time-weighted mean applied memory and usage divided by applied allocation. Flag gaps across restarts. |
 | VPA and resize decisions | Record target, bounds, recommendation time, pod patch time, applied time, direction, status and reason. Separate deferred or infeasible resizes, errors and attempts still outstanding at the end of the hour. |
-| CPU and worker behavior | Record CPU usage, active requests, dispatch delay, cumulative throttled time and percentage of quota periods throttled from cgroup counters. |
+| CPU and worker behavior | Record CPU usage, active requests, dispatch delay and cumulative throttled time. Report the percentage of quota periods throttled only when the period count increases. For contention runs also sample node CPU pressure (`/proc/pressure/cpu`) on the same clock. |
 | OOMs and restarts | Join cgroup kill counters, pod termination reasons, restart times and request failures on one time axis. Distinguish a worker kill from loss of the serving container. |
 
 ### 8.2 Collectors
@@ -137,7 +139,7 @@ For each single-pod workload, run the accelerated baseline before its static con
 
 ## 11. Pilot checks
 
-Before the measured campaign, verify both workload profiles serve correct results under overlapping requests, the client can maintain the schedule, and workload manifests omit CPU limits. Check fresh metrics, attribution across container restarts and the three resize timestamps for an applied change. Investigate gaps between sampled and observed peaks using section 6.2. Verify the shared-budget evidence in section 6.5 before using that scenario to study memory contention.
+Before the measured campaign, verify both workload profiles serve correct results under overlapping requests and the client can maintain the schedule. For every condition, check the admitted experiment pods for CPU requests or limits introduced by namespace defaults. Verify on the host that the quota field of `cpu.max` is `max` for their containers and each ancestor cgroup exposing that file. Check fresh metrics, attribution across container restarts and the three resize timestamps for an applied change. Investigate gaps between sampled and observed peaks using section 6.2. Verify the shared-budget evidence in section 6.5 before using that scenario to study memory contention.
 
 ## 12. Figures and interpretation
 

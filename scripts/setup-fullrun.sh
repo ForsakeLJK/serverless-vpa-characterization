@@ -69,12 +69,12 @@ kubectl wait --for=condition=Ready node --all --timeout=300s
 echo "== function image (built with nerdctl + buildkit into containerd's k8s.io namespace)"
 if ! command -v nerdctl >/dev/null; then
   echo "Install nerdctl-full (https://github.com/containerd/nerdctl/releases, arm64), start buildkit, then run:"
-  echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:3 function/"
+  echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:4 function/"
   echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:2 function/matmul/"
   echo "and re-run this script from 'install-components' on: scripts/install-components.sh $CTX"
   exit 1
 fi
-sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:3 function/
+sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:4 function/
 sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:2 function/matmul/
 
 scripts/install-components.sh "$CTX"

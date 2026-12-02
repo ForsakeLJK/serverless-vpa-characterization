@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from vpaexp import config, metrics
-from vpaexp.cluster import Kubectl, MetricsApiPoller, Profile, WatchRecorder, component_versions, extract_audit
+from vpaexp.cluster import Kubectl, MetricsApiPoller, Profile, WatchRecorder, check_cpu_policy, component_versions, extract_audit
 from vpaexp.config import MI
 from vpaexp.workload import Workload, tuning_observations
 from vpaexp.loadgen import replay_async
@@ -184,8 +184,6 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
     clean_state(kc, next((p.flags for p in plans.values() if p.flags), config.campaign_flags()))
     before = preflight_capacity(kc, ample, BUDGET if fixed_budget is None else fixed_budget)
     budget = workload_budget(before)
-    if before["allocatable_cpu_m"] - before["allocated_cpu_m"] < sum(p.allocation.cpu_millicores + 50 for p in plans.values()):
-        raise ValueError("insufficient allocatable CPU for the workload and sampler scheduling requests")
     startup = sum(p.allocation.memory_bytes for p in plans.values())
     if startup > budget:
         raise ValueError(f"startup requests of {startup / MI:g} MiB exceed available workload memory")
@@ -233,7 +231,7 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             # Record PID 1's actual CPU affinity and memory placement for the ARM pilot.
             (plan.out_dir / "process-status.txt").write_text(kc.run("exec", pods[app], "--", "cat", "/proc/1/status"))
             (plan.out_dir / "numa-maps.txt").write_text(kc.run("exec", pods[app], "--", "cat", "/proc/1/numa_maps"))
-            placement = kc.run("exec", pods[app], "--", "cat", "/sys/fs/cgroup/cpu.max")
+            quotas = check_cpu_policy(kc, pod, sampler)
             req = urllib.request.Request(urls[app], data=json.dumps(workload.payload).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=120) as resp:
@@ -252,7 +250,7 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
                 "replay_start": None, "replay_duration_s": plan.duration_s, "phase_boundary_s": plan.phase_boundary_s,
                 "requests_scheduled": len(plan.schedule), "timeout_s": None,
                 "payload": workload.payload, "workload": asdict(workload), "campaign": True,
-                "machine_id": before["machine_id"], "ready_at": ready_at, "cpu_max": placement.strip(), "setup_start": setup_start,
+                "machine_id": before["machine_id"], "ready_at": ready_at, "cpu_max": quotas[cid], "setup_start": setup_start,
                 "image_id": image_id, "ceiling_bytes": ceiling,
                 "configured_reserve_bytes": profile.system_reserve_memory_bytes,
                 "other_requests_and_sampler_bytes": before["allocatable_memory"] - budget, "allocation": vars(plan.allocation),

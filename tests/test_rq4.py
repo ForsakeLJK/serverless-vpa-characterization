@@ -32,9 +32,9 @@ def test_separate_objects_and_audit(tmp_path: Path) -> None:
     pods = {}
     events = []
     for i, app in enumerate(["function", rq4.NEIGHBOR]):
-        dep = config.deployment_manifest("vpaexp", "image", config.Allocation(30000, 2565 * MI), 72, app)
+        dep = config.deployment_manifest("vpaexp", "image", config.Allocation(None, 2565 * MI), 72, app)
         resources = dep["spec"]["template"]["spec"]["containers"][0]["resources"]
-        assert resources == {"requests": {"cpu": "30000m", "memory": "2565Mi"}, "limits": {"memory": "2565Mi"}}
+        assert resources == {"requests": {"memory": "2565Mi"}, "limits": {"memory": "2565Mi"}}
         service = config.service_manifest("vpaexp", app, 30080 + i)
         assert dep["spec"]["selector"]["matchLabels"] == service["spec"]["selector"] == {"app": app}
         assert config.vpa_manifest("vpaexp", rq4.BUDGET, app)["spec"]["targetRef"]["name"] == app
@@ -67,7 +67,7 @@ def test_pair_replay_records_one_origin(tmp_path: Path, monkeypatch: pytest.Monk
         folder.mkdir()
         (folder / "run.json").write_text("{}")
         plans[app] = RunPlan(folder, "default", "A", 1, 4, np.array([0.0]), 0.01,
-                             config.Allocation(30000, 250 * MI), 16, config.vpa_flags(4), 0.33)
+                             config.Allocation(None, 250 * MI), 16, config.vpa_flags(4), 0.33)
         urls[app] = "http://unused"
 
     async def fake_replay(*args: Any) -> float:

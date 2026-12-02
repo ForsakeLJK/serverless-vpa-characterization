@@ -1,16 +1,14 @@
 # Full-run testbed: ARM Linux server, 128 cores (2 NUMA nodes x 64), kubeadm single node. Spec section 2.
 context = "kubernetes-admin@kubernetes"
 namespace = "vpaexp"
-image = "vpaexp-pagerank:3"
+image = "vpaexp-pagerank:4"
 
 # NodePort. If kube-proxy runs in nftables mode, localhost NodePorts do not work: use the node IP.
 function_url = "http://127.0.0.1:30080/"
 
 audit_log_cmd = ["sudo", "cat", "/var/log/kubernetes/audit/audit.log"]
 
-# CPU scheduling request per workload. Campaign pods have no CPU limit.
 # Memory: the limit for sizing replays (no VPA).
-generous_cpu_millicores = 30000 
 generous_memory_mib = 65536
 
 # maxAllowed = node allocatable minus this reserve. [verify value] (spec section 13)

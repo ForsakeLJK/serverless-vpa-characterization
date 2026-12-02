@@ -1,10 +1,19 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
 import pytest
 
+from vpaexp.cluster import check_cpu_policy
 from vpaexp.config import (
     Allocation,
     UndeclaredKnob,
     deployment_manifest,
     recommender_args,
+    sampler_manifest,
     scaled_duration_s,
     updater_args,
     vpa_flags,
@@ -106,13 +115,12 @@ def test_updater_runs_with_the_in_place_feature_gate() -> None:
     assert not any("feature-gates" in a for a in recommender_args(f))
 
 
-def test_legacy_function_pod_is_guaranteed_and_never_restarts_on_resize() -> None:
-    d = deployment_manifest("ns", "img:1", Allocation(cpu_millicores=3138, memory_bytes=2287 * MI), concurrency_cap=68, legacy=True)
+def test_legacy_function_pod_uses_only_memory_resources_and_resizes_in_place() -> None:
+    d = deployment_manifest("ns", "img:1", Allocation(cpu_millicores=None, memory_bytes=2287 * MI), concurrency_cap=68, legacy=True)
     assert d["spec"]["replicas"] == 1
     (c,) = d["spec"]["template"]["spec"]["containers"]
-    assert c["resources"]["requests"] == c["resources"]["limits"] == {"cpu": "3138m", "memory": "2287Mi"}
+    assert c["resources"]["requests"] == c["resources"]["limits"] == {"memory": "2287Mi"}
     assert c["resizePolicy"] == [
-        {"resourceName": "cpu", "restartPolicy": "NotRequired"},
         {"resourceName": "memory", "restartPolicy": "NotRequired"},
     ]
     assert all(e["name"] != "CONCURRENCY_CAP" for e in c.get("env", []))
@@ -126,6 +134,28 @@ def test_vpa_object_resizes_memory_only_in_place_and_keeps_requests_equal_to_lim
     assert policy["controlledValues"] == "RequestsAndLimits"
     assert policy["controlledResources"] == ["memory"]
     assert policy["maxAllowed"] == {"memory": "204800Mi"}
+
+
+def test_cpu_policy_checks_admitted_sampler_for_namespace_defaults() -> None:
+    sampler = sampler_manifest("ns", "img", "containerd://workload")
+    resources = sampler["spec"]["containers"][0]["resources"]
+    assert resources == {"requests": {"memory": "64Mi"}}
+    resources["requests"]["cpu"] = "50m"
+    workload: dict[str, Any] = {"spec": {"containers": []}, "status": {"containerStatuses": []}}
+    with pytest.raises(ValueError, match=r"sampler has an admitted requests\.cpu"):
+        check_cpu_policy(Mock(json=Mock(return_value=sampler)), workload, "sampler")
+
+
+def test_sampler_detects_inherited_quota_even_with_unlimited_leaf(tmp_path: Path) -> None:
+    parent = tmp_path / "pod"
+    leaf = parent / "cri-containerd-abcdef.scope"
+    leaf.mkdir(parents=True)
+    (leaf / "cpu.max").write_text("max 100000")
+    cmd = [sys.executable, "function/sampler.py", "--cgroup-root", str(tmp_path), "--check-cpu", "containerd://abcdef"]
+    assert json.loads(subprocess.check_output(cmd)) == {"containerd://abcdef": "max 100000"}
+    (parent / "cpu.max").write_text("3000000 100000")
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode != 0 and "imposes CPU quota 3000000" in result.stderr
 
 
 def test_campaign_history_and_controller_clocks_are_independent() -> None:

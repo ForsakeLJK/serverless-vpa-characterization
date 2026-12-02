@@ -20,6 +20,7 @@ from vpaexp.cluster import (
     MetricsApiPoller,
     Profile,
     WatchRecorder,
+    check_cpu_policy,
     component_versions,
     extract_audit,
     max_allowed_memory,
@@ -50,7 +51,7 @@ class RunPlan:
     k: int
     schedule: Floats  # send times, seconds from replay start
     duration_s: float
-    allocation: Allocation  # CPU request and initial memory request/limit
+    allocation: Allocation  # Initial workload memory request and limit
     concurrency_cap: int
     flags: VpaFlags | None  # None: no VPA object
     service_s: float
@@ -62,18 +63,6 @@ class RunPlan:
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
-
-
-def pin_client(numa_node: int | None) -> None:
-    """Keep the load generator and collectors on their own NUMA node (full runs)."""
-    if numa_node is None:
-        return
-    cpulist = Path(f"/sys/devices/system/node/node{numa_node}/cpulist").read_text().strip()
-    cpus: set[int] = set()
-    for part in cpulist.split(","):
-        lo, _, hi = part.partition("-")
-        cpus.update(range(int(lo), int(hi or lo) + 1))
-    os.sched_setaffinity(0, cpus)  # type: ignore[attr-defined,unused-ignore]
 
 
 def clean_state(kc: Kubectl, flags: VpaFlags | None) -> None:
@@ -124,7 +113,6 @@ def cluster_run_lock() -> Iterator[None]:
 def execute(profile: Profile, plan: RunPlan) -> Path:
     out = plan.out_dir
     out.mkdir(parents=True, exist_ok=False)
-    pin_client(profile.client_numa_node)
     kc = Kubectl(profile.context, profile.namespace)
     timeout_s = TIMEOUT_FACTOR * plan.service_s
 
@@ -141,6 +129,7 @@ def execute(profile: Profile, plan: RunPlan) -> Path:
 
     kc.apply(config.sampler_manifest(profile.namespace, profile.image, container_id))
     kc.run("wait", "--for=condition=Ready", "pod/sampler", "--timeout=120s")
+    quotas = check_cpu_policy(kc, pod, "sampler")
 
     meta: dict[str, Any] = {
         "setting": plan.setting,
@@ -155,6 +144,7 @@ def execute(profile: Profile, plan: RunPlan) -> Path:
         "requests_scheduled": len(plan.schedule),
         "payload": PAYLOAD,
         "allocation": asdict(plan.allocation),
+        "cpu_max": quotas[container_id],
         "concurrency_cap": plan.concurrency_cap,
         "vpa_flags": {"recommender": plan.flags.recommender, "updater": plan.flags.updater,
                       "scaling": plan.flags.scaling} if plan.flags else None,

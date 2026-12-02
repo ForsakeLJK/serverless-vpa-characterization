@@ -29,10 +29,16 @@ def test_single_cli_requires_full_day_calibration_and_records_24x(
     with pytest.raises(ValueError, match="single-24x-target.json"):
         cli.main()
     executor.assert_not_called()
-    (folder / "single-24x-target.json").write_text(json.dumps({
-        "key": workload.calibration_key("full"), "cpu_m": 30000, "service_s": .95,
+    cal = {
+        "key": workload.calibration_key("full"), "cpu_m": None, "service_s": .95,
         "memory_bytes": 2048 * config.MI, "schedule_hash": campaign.fingerprint(campaign.schedule("single", "target")),
-    }))
+    }
+    path = folder / "single-24x-target.json"
+    path.write_text(json.dumps(cal | {"cpu_m": 30000}))
+    with pytest.raises(ValueError, match="Recalibrate"):
+        cli.main()
+    executor.assert_not_called()
+    path.write_text(json.dumps(cal))
     with pytest.raises(ConnectionError, match="offline test cluster"):
         cli.main()
     plan = executor.call_args.args[1][config.APP]
@@ -50,7 +56,7 @@ def test_single_static_uses_matching_baseline_and_generous_memory(
     folder = root / "calibration" / workload.calibration_key("full")
     folder.mkdir(parents=True)
     offsets = campaign.schedule("single", "target")
-    cal = {"key": workload.calibration_key("full"), "cpu_m": 30000, "service_s": .95,
+    cal = {"key": workload.calibration_key("full"), "cpu_m": None, "service_s": .95,
            "memory_bytes": 2048 * config.MI, "schedule_hash": campaign.fingerprint(offsets)}
     (folder / "single-24x-target.json").write_text(json.dumps(cal))
     monkeypatch.setattr(sys, "argv", ["vpaexp", "--profile", "full", "--results", str(tmp_path), "run",
@@ -77,7 +83,7 @@ def test_single_static_uses_matching_baseline_and_generous_memory(
     assert budget is None and set(plans) == {config.APP}
     plan = plans[config.APP]
     assert plan.flags is None and plan.setting == "static"
-    assert plan.allocation == config.Allocation(30000, expected_mib * config.MI)
+    assert plan.allocation == config.Allocation(None, expected_mib * config.MI)
     assert plan.extra["baseline_run_id"] == "first" and plan.extra["calibration"] == cal
     assert plan.duration_s == 3600 and plan.service_s == .95
     assert list(plan.schedule) == list(offsets)
@@ -105,7 +111,7 @@ def test_contention_command_uses_stream_calibration_and_common_window(
     for stream, mib in (("target", 900), ("neighbor", 1100)):
         destination = campaign.calibration_file(args, workload, stream)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(json.dumps({"key": workload.calibration_key("full"), "cpu_m": 30000,
+        destination.write_text(json.dumps({"key": workload.calibration_key("full"), "cpu_m": None,
             "service_s": .3, "memory_bytes": mib*config.MI,
             "schedule_hash": campaign.fingerprint(campaign.schedule("contention", stream))}))
     # Stop at the cluster boundary so the test observes exactly the plans the command submits.
@@ -117,13 +123,13 @@ def test_contention_command_uses_stream_calibration_and_common_window(
     assert budget == 6656*config.MI
     target = plans[config.APP]
     assert len(target.schedule) == 10411 and target.duration_s == 3600
-    assert target.allocation == config.Allocation(30000, 900*config.MI)
+    assert target.allocation == config.Allocation(None, 900*config.MI)
     assert (target.flags is None) == (policy == "static")
     assert len(plans) == 1 + int(neighbor)
     if neighbor:
         other = plans[rq4.NEIGHBOR]
         assert len(other.schedule) == 11464 and other.flags == config.campaign_flags()
-        assert other.allocation == config.Allocation(30000, 1100*config.MI)
+        assert other.allocation == config.Allocation(None, 1100*config.MI)
 
 
 def test_pilot_report_and_quarters_render_with_empty_intervals(tmp_path: Path) -> None:

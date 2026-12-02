@@ -117,8 +117,8 @@ def gate_checks(run: Run) -> list[Check]:
         Check(
             "2. CPU is never resized",
             cpu_fixed,
-            f"CPU request and limit stayed at {run.initial.cpu_millicores}m" if cpu_fixed
-            else f"CPU took the values {sorted(cpu_values)}m",
+            f"observed CPU request/limit values (millicores): {sorted(cpu_values)}"
+            if cpu_values else "no CPU requests or limits observed",
         ),
         Check(
             "3. all three lag timestamps for every resize",

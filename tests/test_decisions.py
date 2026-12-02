@@ -120,6 +120,17 @@ def test_gate_fails_if_vpa_ever_changes_the_cpu(tmp_path: Path) -> None:
     assert not check.passed and "500" in check.detail
 
 
+def test_memory_only_watch_and_audit_track_applied_resize(tmp_path: Path) -> None:
+    start, larger = {"memory": "1000Mi"}, {"memory": "2000Mi"}
+    directory = write_run(tmp_path, client=[], pods=[pod(0, start, start), pod(22, larger, larger)],
+                          audit=[audit_rec(10, larger), audit_resize(20, larger)],
+                          meta={"allocation": {"cpu_millicores": None, "memory_bytes": 1000 * MI}})
+    run = load_run(directory)
+    resize, = run.resizes
+    assert resize.complete and resize.after.memory_bytes == 2000 * MI
+    assert resize.after.cpu_millicores is None and gate_checks(run)[1].passed
+
+
 def test_gate_fails_if_only_the_cpu_limit_in_the_pod_spec_changes(tmp_path: Path) -> None:
     start = res(1000)
     changed = pod(22.0, start, start)

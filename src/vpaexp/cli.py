@@ -110,10 +110,6 @@ class Experiment:
                 found.append(run)
         return found
 
-    def allocation(self, memory_bytes: int) -> Allocation:
-        """CPU is fixed at the profile value in every run; only memory varies (section 6)."""
-        return Allocation(self.profile.generous.cpu_millicores, memory_bytes)
-
     def plan(self, s: Slice, out: Path, setting: Setting, alloc: Allocation, cap: int, flags: config.VpaFlags | None, *,
              schedule: Floats | None = None, duration_s: float | None = None, rep: int = 0,
              phase_boundary_s: float | None = None, poll_metrics_api: bool = False,
@@ -129,7 +125,7 @@ class Experiment:
         )
 
     def sizing_replay(self, s: Slice, name: str, cap: int) -> sizing.Peaks:
-        """Replay the slice with a generous memory limit, the fixed CPU and no VPA; return the measured peaks.
+        """Replay the slice with a generous memory limit and no VPA; return the measured peaks.
 
         Every request must succeed before its peaks can be used for sizing.
         """
@@ -258,7 +254,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         schedule, duration, label = schedule[schedule < args.limit_s], args.limit_s, f"{label}-smoke"
     boundary = DAY_S / exp.k
     out = exp.run_dir(f"{window.name}-{args.setting}-{label}")
-    plan = exp.plan(window, out, args.setting, exp.allocation(size.memory_bytes),
+    plan = exp.plan(window, out, args.setting, Allocation(None, size.memory_bytes),
                     size.concurrency_cap, _flags(args.setting, args.config, exp.k),
                     schedule=schedule, duration_s=duration, rep=args.rep,
                     phase_boundary_s=boundary if duration > boundary else None,
@@ -282,7 +278,7 @@ def cmd_prototype(args: argparse.Namespace) -> None:
         sys.exit("the prototype run is defined at k = 4 with every arrival (section 11); drop --k and --keep-every")
     s = busiest_slice(exp.arrivals, days("day2", 2, 1), 7200.0, "proto")
     size = sizing.static_sizing(exp.demand(s).peaks)
-    alloc = exp.allocation(min(size.memory_bytes, exp.profile.generous.memory_bytes))
+    alloc = Allocation(None, min(size.memory_bytes, exp.profile.generous.memory_bytes))
     flags = config.vpa_flags(K, config.PROTOTYPE_FLAGS, restrict_to_declared=False)
     out = exp.run_dir("proto-prototype-r1")
     execute(exp.profile, exp.plan(s, out, metrics.PROTOTYPE, alloc, size.concurrency_cap, flags, rep=1, poll_metrics_api=True))
@@ -305,7 +301,7 @@ def _gate(run_dir: Path) -> int:
     valid = _report_validity(run)
     whole = metrics.summarize(run)["whole"]
     if whole["cpu_throttled_s"] > 0:
-        print(f"NOTE: CPU throttling occurred in {whole['cpu_throttled_period_pct']:.1f}% of recorded quota periods.")
+        print(f"NOTE: {whole['cpu_throttled_s']:.3f}s of CPU throttling recorded.")
     passed = valid and all(c.passed for c in checks)
     print("GATE PASSED" if passed else "GATE FAILED: no full run may start")
     return 0 if passed else 1

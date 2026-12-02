@@ -17,7 +17,7 @@ minikube start -p "$PROFILE" --driver=vfkit --container-runtime=containerd \
   --extra-config=apiserver.audit-policy-file=/etc/ssl/certs/audit-policy.yaml \
   --extra-config=apiserver.audit-log-path=-
 
-minikube -p "$PROFILE" image build -t vpaexp-pagerank:3 function/
+minikube -p "$PROFILE" image build -t vpaexp-pagerank:4 function/
 minikube -p "$PROFILE" image build -t vpaexp-matmul:2 function/matmul/
 minikube -p "$PROFILE" addons enable metrics-server
 scripts/install-components.sh "$PROFILE" --skip-metrics-server "$@"
