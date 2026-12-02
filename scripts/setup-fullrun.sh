@@ -2,17 +2,12 @@
 # Full-run testbed (spec sections 2 and 9): single-node kubeadm cluster on the ARM Linux server.
 #
 # NOT YET RUN ON THE TARGET MACHINE. It assumes Ubuntu/Debian (apt), systemd, cgroup v2,
-# two NUMA nodes, and root via sudo. Read it before running it, and run the checks it prints.
-#
-# Layout: Kubernetes and every pod on NUMA node 0; the load generator and collectors pin
-# themselves to NUMA node 1 (client_numa_node in cluster/full.toml).
+# and root via sudo. Read it before running it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 K8S_MINOR="v1.37"
 K8S_VERSION="v1.37.0"
-NODE0_CPUS="$(cat /sys/devices/system/node/node0/cpulist)"
-NODE1_CPUS="$(cat /sys/devices/system/node/node1/cpulist)"
 
 echo "== prerequisites"
 sudo swapoff -a
@@ -37,13 +32,6 @@ sudo apt-get install -y --allow-downgrades --allow-change-held-packages \
   "kubelet=$PKG_VERSION" "kubeadm=$PKG_VERSION" "kubectl=$PKG_VERSION"
 sudo apt-mark hold kubelet kubeadm kubectl
 
-echo "== NUMA placement: kubelet, containerd and everything they start on node 0 ($NODE0_CPUS)"
-for unit in containerd kubelet; do
-  sudo mkdir -p "/etc/systemd/system/$unit.service.d"
-  printf '[Service]\nCPUAffinity=%s\nNUMAPolicy=bind\nNUMAMask=0\n' "$NODE0_CPUS" \
-    | sudo tee "/etc/systemd/system/$unit.service.d/10-numa.conf" >/dev/null
-done
-sudo systemctl daemon-reload
 sudo systemctl restart containerd
 
 echo "== kubeadm init (stock kubelet; API server audit log enabled)"
@@ -68,8 +56,6 @@ apiServer:
 apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 cgroupDriver: systemd
-# Node 1 belongs to the client, so it is taken out of node allocatable.
-reservedSystemCPUs: "$NODE1_CPUS"
 YAML
 sudo kubeadm init --config /etc/kubernetes/kubeadm-vpaexp.yaml
 mkdir -p "$HOME/.kube"
@@ -83,13 +69,13 @@ kubectl wait --for=condition=Ready node --all --timeout=300s
 echo "== function image (built with nerdctl + buildkit into containerd's k8s.io namespace)"
 if ! command -v nerdctl >/dev/null; then
   echo "Install nerdctl-full (https://github.com/containerd/nerdctl/releases, arm64), start buildkit, then run:"
-  echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:2 function/"
-  echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:1 function/matmul/"
+  echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:3 function/"
+  echo "  sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:2 function/matmul/"
   echo "and re-run this script from 'install-components' on: scripts/install-components.sh $CTX"
   exit 1
 fi
-sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:2 function/
-sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:1 function/matmul/
+sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:3 function/
+sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:2 function/matmul/
 
 scripts/install-components.sh "$CTX"
 
@@ -97,9 +83,6 @@ cat <<MSG
 
 Setup finished. Context for cluster/full.toml: $CTX
 Check before the smoke tests:
-  1. Pods are confined to NUMA node 0. With the function deployed:
-       pid=\$(pgrep -f /app/server.py | head -1); taskset -cp \$pid; numastat -p \$pid
-     Expect CPU list $NODE0_CPUS and memory on node 0 only.
-  2. Node allocatable CPU is 64: kubectl get node -o jsonpath='{.items[0].status.allocatable.cpu}'
-  3. The audit log is written: sudo tail -1 /var/log/kubernetes/audit/audit.log
+  1. Record node allocatable CPU: kubectl get node -o jsonpath='{.items[0].status.allocatable.cpu}'
+  2. Verify audit logging: sudo tail -1 /var/log/kubernetes/audit/audit.log
 MSG

@@ -33,6 +33,8 @@ def test_separate_objects_and_audit(tmp_path: Path) -> None:
     events = []
     for i, app in enumerate(["function", rq4.NEIGHBOR]):
         dep = config.deployment_manifest("vpaexp", "image", config.Allocation(30000, 2565 * MI), 72, app)
+        resources = dep["spec"]["template"]["spec"]["containers"][0]["resources"]
+        assert resources == {"requests": {"cpu": "30000m", "memory": "2565Mi"}, "limits": {"memory": "2565Mi"}}
         service = config.service_manifest("vpaexp", app, 30080 + i)
         assert dep["spec"]["selector"]["matchLabels"] == service["spec"]["selector"] == {"app": app}
         assert config.vpa_manifest("vpaexp", rq4.BUDGET, app)["spec"]["targetRef"]["name"] == app
@@ -69,6 +71,7 @@ def test_pair_replay_records_one_origin(tmp_path: Path, monkeypatch: pytest.Monk
         urls[app] = "http://unused"
 
     async def fake_replay(*args: Any) -> float:
+        assert args[3] is None
         observed.append(args[-2])
         return float(args[-2][0])
 

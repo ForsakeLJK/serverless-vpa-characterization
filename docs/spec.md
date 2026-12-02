@@ -1,6 +1,6 @@
 # Experiment specification for in-place VPA under bursty serverless workloads
 
-Revised 2026-12-01. This document specifies the one-hour ARM campaign. The [earlier PageRank report](window-a/report.md) describes the previous campaign. The workload profiles, separate clocks, uncapped execution and two-pod protocol below are implementation requirements.
+Revised 2026-12-02. This document specifies the one-hour ARM campaign. The [earlier PageRank report](window-a/report.md) describes the previous campaign. The workload profiles, separate clocks, uncapped execution and two-pod protocol below are implementation requirements.
 
 ## 1. Background and research questions
 
@@ -21,9 +21,9 @@ Each distinct condition has one measured 60-minute replay. Comparisons describe 
 |---|---|---|
 | Machine | ARM Mac, minikube profile `vpa-serverless`, 4 vCPU, 8 GB | ARM Linux, single kubeadm node, 128 cores across two 64-core NUMA domains, approximately 510 GB |
 | Software | Kubernetes v1.37.0, VPA 1.7.1 | Kubernetes v1.37.0, containerd, stock kubelet, VPA 1.7.1 |
-| Placement | Client on host, function in VM | Workload pods on NUMA node 0, client on NUMA node 1 |
+| Placement | Client on host, function in VM | Host scheduling across available CPUs and NUMA nodes |
 
-On ARM, **every workload pod has a CPU request and limit of 30 cores (`30000m`)** in every condition, including the neighbor. The two pods together therefore request 60 cores. Record effective placement, quota and throttling for each pod. Verify placement separately from quota. Use equal requests and limits for CPU and memory, one replica per Deployment, no horizontal scaling, and `NotRequired` resize policies. VPA controls memory only. The Mac exercises the protocol at a local CPU allocation.
+Campaign workload containers keep their CPU scheduling request (30 CPUs on ARM, one on the prototype) and omit the CPU limit. Workloads, client and collectors use the host's available CPUs. The experiment imposes no CPU affinity, NUMA memory binding or NUMA-specific CPU reservation. Record effective placement, cgroup quota and throttling as observations. Calibrate under this policy before sizing memory. Use equal memory requests and limits, one replica per Deployment and in-place memory resizing. VPA controls memory only.
 
 ## 3. Workloads and the single-pod runner
 
@@ -46,15 +46,15 @@ The single-pod window covers **all of day 4 at 24×**, from day 4 at 00:00 up to
 
 ## 5. Load generator
 
-Assign every scheduled arrival a stable request ID. Record its scheduled send, actual send, completion and outcome, separately per pod. Set the client timeout to ten times the workload's unconstrained warm service time measured during ARM calibration and freeze it across policies. Validate each response with its workload profile. Keep collection active through the entire replay, including leading and trailing idle time. Stop issuing requests at minute 60 and drain outstanding requests up to their deadlines. Attribute outcomes to the interval in which the requests were scheduled.
+Assign every scheduled arrival a stable request ID. Record its scheduled send, actual send, completion and outcome, separately per pod. Replay requests have no client-imposed deadline. Stop issuing requests at the replay boundary, keep collecting through idle time and drain every outstanding request to its observed response or transport failure. Drain time can extend beyond one hour. Attribute outcomes to the interval in which the requests were scheduled. Record HTTP status, failure stage, exception type, OS error number and diagnostic detail when available. Distinguish transport failures, HTTP errors, malformed responses and workload validation failures. Correlate request IDs with server dispatch, handler completion and response-write events, and correlate timestamps with Service endpoint readiness, pod events and restarts. An absent observation leaves the underlying cause unknown.
 
 ## 6. Policies and contention
 
 ### 6.1 Initial memory allocation
 
-Size the pod during the ARM workload calibration. Use measured warm service time and the fixed arrival schedule to estimate peak overlap. Exercise that overlap briefly with ample memory at the 30-core quota and record the peak container footprint, including idle workers. Use that peak plus 15%, rounded up to whole MiB, as the workload's starting memory request and limit. Check that the sizing probe succeeds and freeze the value for both VPA policies. The probe supplies a starting allocation and adds no full-window comparison run.
+Size the pod during the ARM workload calibration. Use measured warm service time and the fixed arrival schedule to estimate peak overlap. Exercise that overlap briefly with ample memory with unrestricted CPU use and record the peak container footprint, including idle workers. Use that peak plus 15%, rounded up to whole MiB, as the workload's starting memory request and limit. Check that the sizing probe succeeds and freeze the value for both VPA policies. The probe supplies a starting allocation and adds no full-window comparison run.
 
-**Single-pod static control.** After each workload’s full accelerated baseline, inspect its memory usage, applied allocation and OOMs to choose a generous fixed memory request and limit. On arm01 the profile default is 65,536 MiB (64 GiB), with 522,957 MiB reported allocatable. Override the default per workload if the baseline warrants it. A baseline that reached its limit gives a lower bound on demand. Check that the chosen request fits the node’s available workload budget at run time. Replay the same full hour with a fresh pod, identical CPU, payload, warm-up and timeout, and no VPA object. This full replay supplies the no-VPA ablation without a separate burst probe. Record the baseline run ID, fixed size, observed peak usage and headroom at that peak. Report OOMs alongside headroom when judging whether the chosen size was generous.
+**Single-pod static control.** After each workload’s full accelerated baseline, inspect its memory usage, applied allocation and OOMs to choose a generous fixed memory request and limit. On arm01 the profile default is 65,536 MiB (64 GiB), with 522,957 MiB reported allocatable. Override the default per workload if the baseline warrants it. A baseline that reached its limit gives a lower bound on demand. Check that the chosen request fits the node’s available workload budget at run time. Replay the same full hour with a fresh pod, the same CPU policy, payload and warm-up, and no VPA object. This full replay supplies the no-VPA ablation without a separate burst probe. Record the baseline run ID, fixed size, observed peak usage and headroom at that peak. Report OOMs alongside headroom when judging whether the chosen size was generous.
 
 ### 6.2 Accelerated VPA baseline
 
@@ -81,14 +81,14 @@ Use `updateMode: InPlace`, `minReplicas: 1`, `controlledResources: ["memory"]` a
 
 ### 6.5 PageRank VPA target with and without a neighbor
 
-Replay the contention window in both conditions. Start the pilot with day 2, 16:00–20:00 at 4×, which gives 10,411 target arrivals in one hour. In the co-located run, start the neighbor's 11,464 arrivals from the same trace origin using function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`. Give each pod its own single-replica Deployment, Service and VPA object, a fixed 30-core quota, identical priority and uncapped execution.
+Replay the contention window in both conditions. Start the pilot with day 2, 16:00–20:00 at 4×, which gives 10,411 target arrivals in one hour. In the co-located run, start the neighbor's 11,464 arrivals from the same trace origin using function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`. Give each pod its own single-replica Deployment, Service and VPA object, identical priority and unrestricted CPU use.
 
 | Condition | Target | Neighbor |
 |---|---|---|
 | Isolated VPA control | Accelerated baseline VPA | Absent |
 | Two VPAs | Accelerated baseline VPA | Separate accelerated baseline VPA |
 
-Size each stream's startup allocation using the calibration rule in section 6.1. Pilot a shared node memory budget that admits both pods at startup, beginning with 6,656 MiB if both allocations fit. Measure the effective budget after node reservations and other pods' requests. Keep that budget and the target's schedule, starting allocation, VPA ceiling, placement and client timeout identical across both measured runs.
+Size each stream's startup allocation using the calibration rule in section 6.1. Pilot a shared node memory budget that admits both pods at startup, beginning with 6,656 MiB if both allocations fit. Measure the effective budget after node reservations and other pods' requests. Keep that budget and the target's schedule, starting allocation, VPA ceiling and CPU policy identical across both measured runs.
 
 **Evidence of contention.** In the co-located pilot, identify a target memory increase that would fit if the neighbor released its allocation and that the kubelet defers or declares infeasible. At patch time record the requested increment, both allocations, available allocatable headroom and the kubelet's reason. Check the target's ceiling and other reservations. If headroom later becomes available, record the release and the pending resize outcome. If the pilot shows only simultaneous traffic, adjust the budget or choose another overlapping trace window before freezing the design. In measured runs, report the observed outcome even if every increase fits.
 
@@ -96,7 +96,7 @@ Compare the target's applied memory, resize outcomes and delays, p99 latency, th
 
 ## 7. Tuning within a case
 
-Start from the workload's accelerated baseline result. Diagnose the observed failure or waste, change a declared memory-policy setting, and log the reason, exact flags and outcome. Allow up to three distinct candidate configurations per case. The declared knobs are memory half-life, aggregation interval, confidence interval, target percentile, safety margin, minimum memory, in-bounds lifetime threshold and pod update threshold. Keep polling cadence, CPU, payload, arrivals, initial allocation and timeout fixed.
+Start from the workload's accelerated baseline result. Diagnose the observed failure or waste, change a declared memory-policy setting, and log the reason, exact flags and outcome. Allow up to three distinct candidate configurations per case. The declared knobs are memory half-life, aggregation interval, confidence interval, target percentile, safety margin, minimum memory, in-bounds lifetime threshold and pod update threshold. Keep polling cadence, CPU policy, payload, arrivals and initial allocation fixed.
 
 Select the candidate with the lowest time-weighted mean applied memory among those whose p99 and failed-request rate are both at or below that workload’s observed accelerated baseline values. Among candidates within 5% of the lowest qualifying memory, prefer fewer OOM kills. If none meets both service targets, report the candidate with the fewest failed requests and identify the missed target. Show the tuning log alongside the selected observation so readers can see how it was chosen.
 
@@ -108,8 +108,8 @@ Report the whole hour and its four 15-minute quarters. These reporting intervals
 
 | Metric | Definition |
 |---|---|
-| Request outcomes and throughput | Scheduled and sent counts, successes, timeouts and errors. Give outcome counts and fractions of requests sent, plus successes per second. Mark fractions and percentiles undefined for empty quarters. |
-| Latency | Scheduled send to completion. For the tuning p99, count timeouts at the timeout value and exclude errors. Always report failures alongside p99. Also compare latency on request IDs completed successfully in both runs being compared. |
+| Request outcomes and throughput | Scheduled and sent counts, successes and errors. Record the observed failure category for each error. Give outcome counts and fractions of requests sent, plus successes per second. Mark fractions and percentiles undefined for empty quarters. |
+| Latency | Scheduled send to completion. Compute tuning p99 from validated successes, including responses received during drain. Always report failures alongside p99. Also compare latency on request IDs completed successfully in both runs being compared. |
 | Memory usage, allocation and utilization | Record one-second usage, requested and kubelet-applied memory, time-weighted mean applied memory and usage divided by applied allocation. Flag gaps across restarts. |
 | VPA and resize decisions | Record target, bounds, recommendation time, pod patch time, applied time, direction, status and reason. Separate deferred or infeasible resizes, errors and attempts still outstanding at the end of the hour. |
 | CPU and worker behavior | Record CPU usage, active requests, dispatch delay, cumulative throttled time and percentage of quota periods throttled from cgroup counters. |
@@ -137,7 +137,7 @@ For each single-pod workload, run the accelerated baseline before its static con
 
 ## 11. Pilot checks
 
-Before the measured campaign, verify both workload profiles serve correct results under overlapping requests, the client can maintain the schedule, and the fixed CPU quota holds for each pod. Check fresh metrics, attribution across container restarts and the three resize timestamps for an applied change. Investigate gaps between sampled and observed peaks using section 6.2. Verify the shared-budget evidence in section 6.5 before using that scenario to study memory contention.
+Before the measured campaign, verify both workload profiles serve correct results under overlapping requests, the client can maintain the schedule, and workload manifests omit CPU limits. Check fresh metrics, attribution across container restarts and the three resize timestamps for an applied change. Investigate gaps between sampled and observed peaks using section 6.2. Verify the shared-budget evidence in section 6.5 before using that scenario to study memory contention.
 
 ## 12. Figures and interpretation
 

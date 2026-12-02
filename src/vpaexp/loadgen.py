@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import json
 from collections.abc import Callable
 import time
 from pathlib import Path
@@ -17,14 +18,15 @@ from vpaexp.workload import numeric_result
 
 RESULT_TOLERANCE = 1e-9  # the tolerance SeBS's validate_output uses
 TELEMETRY = ["active", "created", "reused", "dispatch_s", "kernel_s", "cpu_s", "worker", "kernel_start", "kernel_end"]
-HEADER = ["scheduled", "sent", "completed", "status", "request_id", *TELEMETRY]  # status is ok, error or timeout; read by records.read_client_log
+DIAGNOSTICS = ["http_status", "error_kind", "stage", "exception_type", "errno", "detail"]
+HEADER = ["scheduled", "sent", "completed", "status", "request_id", *TELEMETRY, *DIAGNOSTICS]
 
 
 def run_replay(
     url: str,
     schedule: Floats,
     payload: dict[str, Any],
-    timeout_s: float,
+    timeout_s: float | None,
     log_path: Path,
     expected_result: float | Callable[[Any], bool] | None = None,
 ) -> float:
@@ -36,7 +38,7 @@ async def replay_async(
     url: str,
     schedule: Floats,
     payload: dict[str, Any],
-    timeout_s: float,
+    timeout_s: float | None,
     log_path: Path,
     expected_result: float | Callable[[Any], bool] | None,
     origin: tuple[float, float] | None = None,
@@ -50,23 +52,18 @@ async def replay_async(
 
     timeout = aiohttp.ClientTimeout(total=timeout_s, ceil_threshold=float("inf"))
     connector = aiohttp.TCPConnector(limit=0, force_close=True)
-    tasks: set[asyncio.Task[None]] = set()
     with open(log_path, "w", newline="") as f:
         out = csv.writer(f)
         out.writerow(HEADER)
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session, asyncio.TaskGroup() as tasks:
             for request_id, offset in enumerate(np.sort(schedule).tolist()):
                 delay = mono0 + offset - loop.time()
                 if delay > 0:
                     await asyncio.sleep(delay)
-                task = asyncio.create_task(
+                tasks.create_task(
                     _send_one(session, url, payload, expected_result, epoch(mono0 + offset), epoch, out, f, request_id,
-                              mono0 + duration_s if duration_s is not None else None)
+                              mono0 + duration_s if duration_s is not None else None, timeout_s is not None)
                 )
-                tasks.add(task)
-                task.add_done_callback(tasks.discard)
-            if tasks:
-                await asyncio.gather(*tasks)
     return epoch0
 
 
@@ -81,25 +78,50 @@ async def _send_one(
     f: TextIO,
     request_id: int,
     end: float | None,
+    has_deadline: bool,
 ) -> None:
     loop = asyncio.get_running_loop()
     sent = loop.time()
     if end is not None and sent >= end:
-        out.writerow([f"{scheduled:.6f}", "nan", "nan", "unsent", request_id])
+        out.writerow([f"{scheduled:.6f}", "nan", "nan", "unsent", request_id, *(None for _ in TELEMETRY + DIAGNOSTICS)])
         f.flush()
         return
     body: Any = {}
+    status = "error"
+    stage = "request_headers"
+    http_status = error_kind = exception_type = error_number = detail = None
     try:
         async with session.post(url, json=payload, headers={"X-Request-ID": str(request_id)}) as resp:
-            body = await resp.json(content_type=None)
-            ok = resp.status == 200 and _result_ok(body, expected_result)
-            status = "ok" if ok else "error"
-    except TimeoutError:
-        status = "timeout"
-    except (aiohttp.ClientError, ValueError, OSError):
-        status = "error"
+            http_status = resp.status
+            stage = "response_body"
+            raw = await resp.read()
+            if http_status != 200:
+                error_kind = "http_status"
+                detail = raw[:1024].decode("utf-8", errors="replace")
+            else:
+                stage = "decode"
+                body = json.loads(raw)
+                stage = "validate"
+                if _result_ok(body, expected_result):
+                    status = "ok"
+                else:
+                    error_kind = "invalid_result"
+                    detail = raw[:1024].decode("utf-8", errors="replace")
+    except (aiohttp.ClientError, OSError, ValueError) as exc:
+        exception_type = type(exc).__name__
+        error_number = getattr(exc, "errno", None) or getattr(exc.__cause__, "errno", None)
+        detail = str(exc) or repr(exc)
+        if isinstance(exc, TimeoutError) and has_deadline:
+            status = error_kind = "timeout"
+        elif stage == "decode":
+            error_kind = "invalid_json"
+        elif stage == "validate":
+            error_kind = "invalid_result"
+        else:
+            error_kind = "transport"
     out.writerow([f"{scheduled:.6f}", f"{epoch(sent):.6f}", f"{epoch(loop.time()):.6f}", status, request_id,
-                  *(body.get(k) if isinstance(body, dict) else None for k in TELEMETRY)])
+                  *(body.get(k) if isinstance(body, dict) else None for k in TELEMETRY),
+                  http_status, error_kind, stage if error_kind else None, exception_type, error_number, detail])
     f.flush()
 
 

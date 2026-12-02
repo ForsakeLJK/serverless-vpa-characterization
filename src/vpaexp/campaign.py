@@ -146,7 +146,7 @@ def run(args: argparse.Namespace) -> None:
         offsets = schedule(args.window, stream)
         if (cal["key"] != workload.calibration_key(profile.name) or cal["schedule_hash"] != fingerprint(offsets)
                 or cal["cpu_m"] != profile.generous.cpu_millicores):
-            raise ValueError("calibration does not match the workload, schedule and quota")
+            raise ValueError("calibration does not match the workload, schedule and CPU request")
         setting: Setting = "default" if stream == "neighbor" or args.policy == "baseline" else args.policy
         memory = cal["memory_bytes"]
         provenance = {}

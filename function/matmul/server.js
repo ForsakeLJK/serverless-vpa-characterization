@@ -15,6 +15,8 @@ if (!isMainThread) {
     parentPort.postMessage({result, kernel_start: (performance.timeOrigin+start)/1000, kernel_end: (performance.timeOrigin+performance.now())/1000, cpu_s: (cpu.user + cpu.system) / 1e6, kernel_s: (performance.now() - start) / 1000, worker: threadId});
   });
 } else {
+  const fs = require('node:fs');
+  const eventFd = process.env.WORKER_EVENT_LOG ? fs.openSync(process.env.WORKER_EVENT_LOG, 'a') : 1;
   const idle = [];
   let active = 0;
   let created = 0;
@@ -33,16 +35,25 @@ if (!isMainThread) {
     const overlap = active;
     let worker;
     const id = req.headers['x-request-id'];
-    console.log(JSON.stringify({event: 'admitted', id, t: Date.now()/1000, active}));
+    const record = (event, fields = {}) => fs.writeSync(eventFd, JSON.stringify({event, id, t: Date.now()/1000, ...fields}) + '\n');
+    let stage = 'read_request';
+    res.once('finish', () => record('response_written', {http_status: res.statusCode}));
+    res.once('close', () => {
+      if (!res.writableFinished) record('error', {stage: 'response_write', detail: 'connection closed before finish'});
+    });
+    record('admitted', {active});
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
+      stage = 'decode';
       const payload = JSON.parse(Buffer.concat(chunks));
+      stage = 'worker_start';
       worker = idle.pop();
       const reused = !!worker;
       if (!worker) worker = await spawn();
       const dispatch = (performance.now() - arrival) / 1000;
-      console.log(JSON.stringify({event: 'dispatch', id, t: Date.now()/1000, created, reused, dispatch}));
+      record('dispatch', {created, reused, dispatch});
+      stage = 'handler';
       const answer = await new Promise((resolve, reject) => {
         worker.once('error', reject);
         worker.once('message', message => {
@@ -52,9 +63,12 @@ if (!isMainThread) {
         worker.postMessage(payload);
       });
       idle.push(worker);
+      record('handler_completed');
+      stage = 'response_write';
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({...answer, active: overlap, created, reused, dispatch_s: dispatch}));
     } catch (error) {
+      record('error', {stage, exception_type: error.name, errno: error.errno, detail: String(error)});
       res.writeHead(500);
       res.end(JSON.stringify({error: String(error)}));
     } finally {

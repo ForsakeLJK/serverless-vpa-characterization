@@ -68,8 +68,12 @@ def memory_utilization(run: Run) -> Floats:
 def latencies(run: Run) -> tuple[Floats, Floats]:
     """(scheduled time, latency) of every request that is not an error; timeouts count at the timeout value."""
     c = run.client
-    keep = np.isin(c.status, ["ok", "timeout"])
-    latency = np.where(c.status == "timeout", run.timeout_s, c.completed - c.scheduled)
+    latency = c.completed - c.scheduled
+    keep = c.status == "ok"
+    if run.timeout_s is not None:  # Archived runs used a finite deadline.
+        timed_out = c.status == "timeout"
+        latency[timed_out] = run.timeout_s
+        keep |= timed_out
     return c.scheduled[keep], latency[keep]
 
 
@@ -137,7 +141,6 @@ def _summarize(run: Run, a: float, b: float) -> Summary:
     m = (s.t > a) & (s.t <= b)
     out["usage_mem_bytes"] = _mean(s.memory_bytes[m])
     out["util_mem"] = _mean(memory_utilization(run)[m])
-    # CPU quota is fixed. Record throttling as context for latency and memory results.
     out["cpu_usage_s"] = float(np.sum(s.cpu_usage_s[m])) if s.cpu_usage_s is not None else float("nan")
     out["cpu_throttled_s"] = float(np.sum(s.throttled_s[m]))
     periods = float(np.sum(s.cpu_periods[m]))

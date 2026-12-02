@@ -1,7 +1,7 @@
 # Prototype testbed: Mac, minikube profile vpa-serverless (vfkit VM, 4 vCPU, 8 GB). Spec section 2.
 context = "vpa-serverless"
 namespace = "vpaexp"
-image = "vpaexp-pagerank:2"
+image = "vpaexp-pagerank:3"
 
 # NodePort on the VM. Check the address with: minikube -p vpa-serverless ip
 function_url = "http://192.168.64.8:30080/"

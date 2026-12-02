@@ -118,6 +118,7 @@ class WatchRecorder:
                 "pod": ["pods", "-l", f"app={self.app}"],
                 "vpa": ["verticalpodautoscalers.autoscaling.k8s.io", "--field-selector", f"metadata.name={self.app}"],
                 "event": ["events", "--field-selector", f"involvedObject.name={self.pod_name}"],
+                "endpointslice": ["endpointslices", "-l", f"kubernetes.io/service-name={self.app}"],
             }
         for kind, what in watches.items():
             t = threading.Thread(target=self._watch, args=(kind, what), daemon=True)

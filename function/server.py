@@ -19,6 +19,10 @@ import socket
 import time
 from typing import Any, Callable
 
+# The campaign volume survives container restarts. Other callers log to stdout.
+EVENT_FD = (os.open(os.environ["WORKER_EVENT_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            if "WORKER_EVENT_LOG" in os.environ else 1)
+
 Handler = Callable[[dict[str, Any]], Any]
 
 
@@ -64,22 +68,41 @@ def _respond(conn: socket.socket, status: str, body: bytes) -> None:
 def _serve_one(conn: socket.socket, handler: Handler, accepted: float, active: int, created: int) -> None:
     """Runs in the forked child."""
     conn.setblocking(True)
+    request_id = None
+    stage = "read_request"
+
+    def record(event: str, **fields: Any) -> None:
+        # A single write keeps short JSON records intact across concurrent child processes.
+        line = json.dumps({"event": event, "id": request_id, "t": time.time(), **fields}) + "\n"
+        os.write(EVENT_FD, line.encode())
+
     try:
         raw, request_id = _read_request(conn)
+        stage = "decode"
         event = json.loads(raw)
-        print(json.dumps({"event": "dispatch", "id": request_id, "t": time.time(), "created": created,
-                          "active": active, "dispatch": time.monotonic() - accepted}), flush=True)
+        record("dispatch", created=created, active=active, dispatch=time.monotonic() - accepted)
         start = time.monotonic()
         cpu = time.process_time()
         kernel_start = time.time()
+        stage = "handler"
         result = handler(event)
-        body = json.dumps(dict(result, kernel_start=kernel_start, kernel_end=time.time(), kernel_s=time.monotonic()-start, cpu_s=time.process_time()-cpu,
-                               dispatch_s=start-accepted, active=active, created=created, reused=False)).encode()
+        kernel_end, kernel_s, cpu_s = time.time(), time.monotonic() - start, time.process_time() - cpu
+        record("handler_completed")
+        body = json.dumps(dict(result, kernel_start=kernel_start, kernel_end=kernel_end, kernel_s=kernel_s,
+                               cpu_s=cpu_s, dispatch_s=start-accepted, active=active, created=created, reused=False)).encode()
+        stage = "response_write"
         _respond(conn, "200 OK", body)
-    except ConnectionError:
-        pass
-    except Exception as e:  # report to the client; the child exits either way
-        _respond(conn, "500 Internal Server Error", json.dumps({"error": repr(e)}).encode())
+        record("response_written", http_status=200)
+    except Exception as exc:
+        record("error", stage=stage, exception_type=type(exc).__name__, detail=str(exc)[:512],
+               errno=getattr(exc, "errno", None))
+        if stage != "response_write" and not isinstance(exc, ConnectionError):
+            try:
+                _respond(conn, "500 Internal Server Error", json.dumps({"error": repr(exc)}).encode())
+                record("response_written", http_status=500)
+            except OSError as write_error:
+                record("error", stage="response_write", exception_type=type(write_error).__name__,
+                       errno=write_error.errno, detail=str(write_error))
     finally:
         conn.close()
 

@@ -20,19 +20,11 @@ from vpaexp.config import MI
 from vpaexp.workload import Workload, tuning_observations
 from vpaexp.loadgen import replay_async
 from vpaexp.records import load_run, parse_cpu, parse_memory
-from vpaexp.run import TIMEOUT_FACTOR, RunPlan, clean_state, cluster_run_lock, pin_client, write_json
+from vpaexp.run import RunPlan, clean_state, cluster_run_lock, write_json
 
 BUDGET = 6656 * MI
 SAMPLER_MEMORY = 128 * MI  # two 64 MiB samplers, or one 128 MiB sampler for isolated controls
 NEIGHBOR = "function-neighbor"
-
-
-def cpu_set(spec: str) -> set[int]:
-    result: set[int] = set()
-    for part in spec.strip().split(","):
-        first, _, last = part.partition("-")
-        result.update(range(int(first), int(last or first) + 1))
-    return result
 
 
 def capacity(kc: Kubectl, pods: set[str] | None = None) -> dict[str, Any]:
@@ -128,6 +120,8 @@ async def replay_pair(plans: dict[str, RunPlan], urls: dict[str, str], kc: Kubec
         meta = json.loads(path.read_text())
         write_json(path, meta | {"replay_start": origin[0]})
 
+    drained = asyncio.Event()
+
     async def observe() -> None:
         with (root / "node.jsonl").open("w") as stream:
             while True:
@@ -147,21 +141,26 @@ async def replay_pair(plans: dict[str, RunPlan], urls: dict[str, str], kc: Kubec
                 stream.write(json.dumps(state) + "\n")
                 stream.flush()
                 left = origin[1] + duration - loop.time()
-                if left <= 0:
+                if left > 0:
+                    await asyncio.sleep(min(1, left))
+                elif drained.is_set():
                     return
-                await asyncio.sleep(min(1, left))
+                else:
+                    await asyncio.sleep(1)
 
     async def drive(app: str, plan: RunPlan) -> None:
         workload = plan.workload or Workload.load("pagerank")
-        await replay_async(urls[app], plan.schedule, workload.payload, TIMEOUT_FACTOR * plan.service_s,
+        await replay_async(urls[app], plan.schedule, workload.payload, None,
                            plan.out_dir / "client.csv", workload.validate, origin, duration)
         path = plan.out_dir / "run.json"
         write_json(path, json.loads(path.read_text()) | {"client_finished": time.time()})
 
     async with asyncio.TaskGroup() as group:
         group.create_task(observe())
-        for app, plan in plans.items():
-            group.create_task(drive(app, plan))
+        async with asyncio.TaskGroup() as drivers:
+            for app, plan in plans.items():
+                drivers.create_task(drive(app, plan))
+        drained.set()
 
 
 @cluster_run_lock()
@@ -179,7 +178,6 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
         if sum(meta["setting"] == "tuned" for _, meta in observations) >= 3:
             raise ValueError("this case already has three tuning candidates")
     root.mkdir(parents=True, exist_ok=False)
-    pin_client(profile.client_numa_node)
     kc = Kubectl(profile.context, profile.namespace)
     # A previous interrupted paired run can have left a second Deployment on the node.
     remove_workloads(kc, [NEIGHBOR])
@@ -187,7 +185,7 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
     before = preflight_capacity(kc, ample, BUDGET if fixed_budget is None else fixed_budget)
     budget = workload_budget(before)
     if before["allocatable_cpu_m"] - before["allocated_cpu_m"] < sum(p.allocation.cpu_millicores + 50 for p in plans.values()):
-        raise ValueError("insufficient allocatable CPU for 30 CPU per function plus samplers")
+        raise ValueError("insufficient allocatable CPU for the workload and sampler scheduling requests")
     startup = sum(p.allocation.memory_bytes for p in plans.values())
     if startup > budget:
         raise ValueError(f"startup requests of {startup / MI:g} MiB exceed available workload memory")
@@ -229,12 +227,6 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             (plan.out_dir / "process-status.txt").write_text(kc.run("exec", pods[app], "--", "cat", "/proc/1/status"))
             (plan.out_dir / "numa-maps.txt").write_text(kc.run("exec", pods[app], "--", "cat", "/proc/1/numa_maps"))
             placement = kc.run("exec", pods[app], "--", "cat", "/sys/fs/cgroup/cpu.max")
-            if int(placement.split()[0]) * 1000 != plan.allocation.cpu_millicores * int(placement.split()[1]):
-                raise ValueError(f"{app}: effective CPU quota differs from requested allocation")
-            if profile.client_numa_node is not None:
-                allowed = (plan.out_dir / "process-status.txt").read_text().split("Cpus_allowed_list:")[1].splitlines()[0]
-                if not cpu_set(allowed) <= cpu_set(Path("/sys/devices/system/node/node0/cpulist").read_text()):
-                    raise ValueError(f"{app}: serving process can execute outside NUMA node 0")
             req = urllib.request.Request(urls[app], data=json.dumps(workload.payload).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=120) as resp:
@@ -251,7 +243,7 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             write_json(plan.out_dir / "run.json", {
                 "setting": plan.setting, "window": plan.slice_name, "rep": plan.rep, "profile": profile.name, "k": plan.k,
                 "replay_start": None, "replay_duration_s": plan.duration_s, "phase_boundary_s": plan.phase_boundary_s,
-                "requests_scheduled": len(plan.schedule), "timeout_s": TIMEOUT_FACTOR * plan.service_s,
+                "requests_scheduled": len(plan.schedule), "timeout_s": None,
                 "payload": workload.payload, "workload": asdict(workload), "campaign": True,
                 "machine_id": before["machine_id"], "ready_at": ready_at, "cpu_max": placement.strip(), "setup_start": setup_start,
                 "image_id": image_id, "ceiling_bytes": ceiling,
@@ -285,13 +277,20 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
                 for file, command in [
                     ("sampler.csv", ["exec", sampler, "--", "cat", "/data/sampler.csv"]),
                     ("sampler.log", ["logs", sampler]),
-                    ("worker.jsonl", ["logs", pods[app]]),
-                    ("previous-worker.jsonl", ["logs", pods[app], "--previous"]),
+                    ("container.log", ["logs", pods[app]]),
+                    ("previous-container.log", ["logs", pods[app], "--previous"]),
                     ("final-pod.json", ["get", "pod", pods[app], "-o", "json"]),
                     ("final-events.json", ["get", "events", "--field-selector", f"involvedObject.name={pods[app]}", "-o", "json"]),
                     ("final-vpa.json", ["get", "vpa", "--field-selector", f"metadata.name={app}", "-o", "json"]),
                 ]:
                     (plan.out_dir / file).write_text(kc.run(*command, check=False))
+                # The pod volume contains events from every incarnation of the container.
+                try:
+                    events = kc.run("exec", pods[app], "--", "cat", "/var/log/vpaexp/worker.jsonl")
+                except RuntimeError as exc:
+                    (plan.out_dir / "worker-collection-error.txt").write_text(str(exc))
+                else:
+                    (plan.out_dir / "worker.jsonl").write_text(events)
             (root / "node-events.json").write_text(kc.run(
                 "get", "events", "-A", "--field-selector", f"involvedObject.kind=Node,involvedObject.name={before['node']}",
                 "-o", "json", namespaced=False))

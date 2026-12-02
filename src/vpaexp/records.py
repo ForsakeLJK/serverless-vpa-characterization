@@ -161,8 +161,9 @@ class Run:
         return float(self.meta["replay_duration_s"])
 
     @property
-    def timeout_s(self) -> float:
-        return float(self.meta["timeout_s"])
+    def timeout_s(self) -> float | None:
+        value = self.meta["timeout_s"]
+        return float(value) if value is not None else None
 
     @property
     def initial(self) -> Allocation:
@@ -248,7 +249,7 @@ def _pod_state(record: dict[str, Any]) -> PodState:
         t=record["t"],
         spec=_allocation(spec.get("requests")),
         # Limits are what the kubelet has actuated; requests can show the new value before it has.
-        status=_allocation(actual.get("limits") or actual.get("requests")),
+        status=_allocation({**(actual.get("requests") or {}), **(actual.get("limits") or {})}),
         cpu_millicores=frozenset(parse_cpu(q["cpu"]) for q in shown if "cpu" in q),
         conditions=tuple(
             (c["type"], c.get("reason", "")) for c in status.get("conditions", []) if c.get("status") == "True"

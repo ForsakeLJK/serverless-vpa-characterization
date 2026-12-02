@@ -1,4 +1,4 @@
-image = "vpaexp-matmul:1"
+image = "vpaexp-matmul:2"
 runtime = "node:22.14.0 / mathjs:7.0.1"
 source = "sha256:c2dbd04df13b42a8987ca801ff44879d2aa6e84a05e5fda5accb2a4b3108e5cc"
 expected_result = 122896776

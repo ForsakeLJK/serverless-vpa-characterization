@@ -50,7 +50,7 @@ class RunPlan:
     k: int
     schedule: Floats  # send times, seconds from replay start
     duration_s: float
-    allocation: Allocation  # requests = limits. CPU is fixed; memory is initial (without VPA, permanent)
+    allocation: Allocation  # CPU request and initial memory request/limit
     concurrency_cap: int
     flags: VpaFlags | None  # None: no VPA object
     service_s: float
@@ -131,7 +131,7 @@ def execute(profile: Profile, plan: RunPlan) -> Path:
     log(f"{out.name}: resetting cluster state")
     clean_state(kc, plan.flags)
 
-    deployment = config.deployment_manifest(profile.namespace, profile.image, plan.allocation, plan.concurrency_cap)
+    deployment = config.deployment_manifest(profile.namespace, profile.image, plan.allocation, plan.concurrency_cap, legacy=True)
     vpa = config.vpa_manifest(profile.namespace, max_allowed_memory(kc, profile.system_reserve_memory_bytes)) if plan.flags else None
     kc.apply(deployment, config.service_manifest(profile.namespace))
     kc.run("rollout", "status", f"deployment/{config.APP}", "--timeout=300s")

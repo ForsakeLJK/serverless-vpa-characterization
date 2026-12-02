@@ -156,10 +156,11 @@ def fig4_latency(run: Run, path: Path) -> Path:
     fig, ax = plt.subplots(figsize=(8, 3.5))
     for values, label, color in zip(quantiles, ("p50", "p95", "p99"), ("C0", "C1", "C3")):
         ax.plot(mid, values, lw=1.1, color=color, label=label)
-    ax.axhline(run.timeout_s, color="0.4", lw=0.7, ls="--", label="timeout")
+    if run.timeout_s is not None:
+        ax.axhline(run.timeout_s, color="0.4", lw=0.7, ls="--", label="timeout")
     _mark_resizes(ax, run, unit)
     _mark_oom_kills(ax, run, unit)
-    ax.set_ylim(0, 1.08 * run.timeout_s)
+    ax.set_ylim(bottom=0, top=1.08 * run.timeout_s if run.timeout_s is not None else None)
     ax.set(xlabel=xlabel, ylabel="latency (s, 1-min buckets)",
            title=f"Latency: {_name(run)}")
     ax.legend(fontsize=7, ncols=3, loc="lower right")

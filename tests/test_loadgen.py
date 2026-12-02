@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -9,7 +10,7 @@ import pytest
 from aiohttp import web
 
 from vpaexp.loadgen import run_replay
-from vpaexp.records import ClientLog, read_client_log
+from vpaexp.records import ClientLog, csv_rows, read_client_log
 
 Handler = Callable[[web.Request], "asyncio.Future[web.Response] | object"]
 
@@ -43,7 +44,7 @@ def function_server(delay_s: float = 0.0, status: int = 200, result: float = 1.0
         loop.close()
 
 
-def replay(url: str, schedule: list[float], tmp_path: Path, timeout_s: float = 2.0, expected: float | None = 1.0) -> ClientLog:
+def replay(url: str, schedule: list[float], tmp_path: Path, timeout_s: float | None = None, expected: float | None = 1.0) -> ClientLog:
     log = tmp_path / "client.csv"
     run_replay(url, np.array(schedule), {"size": 3, "seed": 42}, timeout_s, log, expected_result=expected)
     return read_client_log(log)
@@ -73,10 +74,14 @@ def test_a_server_error_is_recorded_as_an_error(tmp_path: Path) -> None:
     with function_server(status=500) as url:
         log = replay(url, [0.0], tmp_path)
     assert log.status.tolist() == ["error"]
+    row, = csv_rows(tmp_path / "client.csv")
+    assert row["error_kind"] == "http_status" and row["http_status"] == "500"
 
 
 def test_a_refused_connection_is_recorded_as_an_error(tmp_path: Path) -> None:
     log = replay("http://127.0.0.1:9/", [0.0], tmp_path)
+    row, = csv_rows(tmp_path / "client.csv")
+    assert row["error_kind"] == "transport" and int(row["errno"]) == errno.ECONNREFUSED
     assert log.status.tolist() == ["error"]
 
 
@@ -84,3 +89,5 @@ def test_a_response_with_the_wrong_result_is_an_error(tmp_path: Path) -> None:
     with function_server(result=0.5) as url:
         log = replay(url, [0.0], tmp_path, expected=1.0)
     assert log.status.tolist() == ["error"]
+    row, = csv_rows(tmp_path / "client.csv")
+    assert row["error_kind"] == "invalid_result" and row["http_status"] == "200"

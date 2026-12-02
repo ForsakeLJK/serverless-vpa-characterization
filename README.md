@@ -5,7 +5,14 @@
 Run from the repository root with `uv sync`. The current protocol is in [the specification](docs/spec.md).
 The setup scripts build PageRank, its cgroup sampler, and the Node.js matmul image. On an existing cluster rebuild those images
 and install the audit policy before collecting data. Set the reachable NodePort host in the corresponding cluster TOML.
-Each full-profile workload requests 30 cores. The prototype uses one core per pod.
+Campaign workloads request 30 CPUs on ARM and one CPU on the prototype for scheduling. They have no CPU limit or experiment-imposed NUMA binding. The client issues requests for the replay window and waits for every sent request to finish, including after the window ends. A connection that never finishes can keep the run open. In `client.csv`, filter `status=error` and inspect `error_kind`, `stage`, `http_status`, `exception_type`, `errno` and `detail`. Match request IDs to events in `worker.jsonl` (collected from a pod volume that survives container restarts) and timestamps to pod and EndpointSlice changes in `watch.jsonl`.
+
+On an existing ARM node configured by the earlier setup script, migrate between campaigns. Restore any active RQ4 memory-budget backup first. Remove its `10-numa.conf` drop-ins for containerd and kubelet under `/etc/systemd/system`. Remove the experiment's `reservedSystemCPUs` entry from the active kubelet configuration (normally `/var/lib/kubelet/config.yaml`) and from the saved kubeadm configuration used for upgrades. Preserve independent administrator reservations. Reboot the node in a maintenance window so the runtime and shims inherit the new affinity. Record the node's allocatable CPU and the new pod's allowed CPU and memory-node lists. Rebuild the images before recalibrating.
+
+```sh
+sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:3 function/
+sudo nerdctl --namespace k8s.io build -t vpaexp-matmul:2 function/matmul/
+```
 
 ```sh
 uv run vpaexp --profile full calibrate --workload pagerank --window single
@@ -32,7 +39,7 @@ Calibrate on a node with ample memory. Check isolated service, kernel time, proc
 dispatch, overlap and throttling in the retained probe directories. Matmul retains idle workers until pod replacement.
 Its process CPU time covers all threads and should be interpreted per invocation only in the isolated probe.
 Adjust the payload and independent reference checksum in its workload TOML and repeat calibration if dispatch dominates.
-The run checks the calibration identity, schedule, CPU quota and deployed image digest.
+The run checks the calibration identity, schedule, CPU request and deployed image digest.
 
 For contention calibrate PageRank twice with `--window contention`, once per `--stream target` and
 `--stream neighbor`. On the ARM node, inspect `scripts/rq4-budget.sh plan 6656` and use
@@ -82,7 +89,7 @@ Claude Opus and GPT Astra were used to implement the codebase.
 
 ## 1. Prepare the cluster
 
-On a fresh ARM server with two NUMA nodes, install Kubernetes and VPA and build the function image. Use the checks printed by the setup script to verify NUMA placement, allocatable CPU and audit logging.
+On a fresh ARM server with two NUMA nodes, install Kubernetes and VPA and build the function image. Use the checks printed by the setup script to inspect allocatable CPU and verify audit logging.
 
 ```bash
 scripts/setup-fullrun.sh

@@ -152,9 +152,12 @@ def updater_args(flags: VpaFlags) -> list[str]:
     return _BASE_ARGS + ["--feature-gates=InPlace=true"] + [f"--{f}={v}" for f, v in sorted(flags.updater.items())]
 
 
-def deployment_manifest(namespace: str, image: str, allocation: Allocation, concurrency_cap: int, app: str = APP) -> dict[str, Any]:
+def deployment_manifest(namespace: str, image: str, allocation: Allocation, concurrency_cap: int, app: str = APP,
+                        *, legacy: bool = False) -> dict[str, Any]:
+    requests = allocation.resources()
+    limits = requests.copy() if legacy else {"memory": requests["memory"]}
     labels = {"app": app}
-    return {
+    manifest: dict[str, Any] = {
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": {"name": app, "namespace": namespace, "labels": labels},
@@ -172,7 +175,7 @@ def deployment_manifest(namespace: str, image: str, allocation: Allocation, conc
                             "image": image,
                             "imagePullPolicy": "IfNotPresent",
                             "ports": [{"containerPort": FUNCTION_PORT}, {"containerPort": HEALTH_PORT}],
-                            "resources": {"requests": allocation.resources(), "limits": allocation.resources()},
+                            "resources": {"requests": requests, "limits": limits},
                             "resizePolicy": [
                                 {"resourceName": "cpu", "restartPolicy": "NotRequired"},
                                 {"resourceName": "memory", "restartPolicy": "NotRequired"},
@@ -184,6 +187,13 @@ def deployment_manifest(namespace: str, image: str, allocation: Allocation, conc
             },
         },
     }
+    if not legacy:
+        pod_spec = manifest["spec"]["template"]["spec"]
+        pod_spec["volumes"] = [{"name": "worker-events", "emptyDir": {}}]
+        container = pod_spec["containers"][0]
+        container["volumeMounts"] = [{"name": "worker-events", "mountPath": "/var/log/vpaexp"}]
+        container["env"] = [{"name": "WORKER_EVENT_LOG", "value": "/var/log/vpaexp/worker.jsonl"}]
+    return manifest
 
 
 def service_manifest(namespace: str, app: str = APP, node_port: int = NODE_PORT) -> dict[str, Any]:

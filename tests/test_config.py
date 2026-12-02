@@ -106,8 +106,8 @@ def test_updater_runs_with_the_in_place_feature_gate() -> None:
     assert not any("feature-gates" in a for a in recommender_args(f))
 
 
-def test_function_pod_is_guaranteed_and_never_restarts_on_resize() -> None:
-    d = deployment_manifest("ns", "img:1", Allocation(cpu_millicores=3138, memory_bytes=2287 * MI), concurrency_cap=68)
+def test_legacy_function_pod_is_guaranteed_and_never_restarts_on_resize() -> None:
+    d = deployment_manifest("ns", "img:1", Allocation(cpu_millicores=3138, memory_bytes=2287 * MI), concurrency_cap=68, legacy=True)
     assert d["spec"]["replicas"] == 1
     (c,) = d["spec"]["template"]["spec"]["containers"]
     assert c["resources"]["requests"] == c["resources"]["limits"] == {"cpu": "3138m", "memory": "2287Mi"}
