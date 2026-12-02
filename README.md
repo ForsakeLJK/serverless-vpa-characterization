@@ -7,7 +7,7 @@ The setup scripts build PageRank, its cgroup sampler, and the Node.js matmul ima
 and install the audit policy before collecting data. Set the reachable NodePort host in the corresponding cluster TOML.
 Campaign workloads request 30 CPUs on ARM and one CPU on the prototype for scheduling. They have no CPU limit or experiment-imposed NUMA binding. The client issues requests for the replay window and waits for every sent request to finish, including after the window ends. A connection that never finishes can keep the run open. In `client.csv`, filter `status=error` and inspect `error_kind`, `stage`, `http_status`, `exception_type`, `errno` and `detail`. Match request IDs to events in `worker.jsonl` (collected from a pod volume that survives container restarts) and timestamps to pod and EndpointSlice changes in `watch.jsonl`.
 
-On an existing ARM node configured by the earlier setup script, migrate between campaigns. Restore any active RQ4 memory-budget backup first. Remove its `10-numa.conf` drop-ins for containerd and kubelet under `/etc/systemd/system`. Remove the experiment's `reservedSystemCPUs` entry from the active kubelet configuration (normally `/var/lib/kubelet/config.yaml`) and from the saved kubeadm configuration used for upgrades. Preserve independent administrator reservations. Reboot the node in a maintenance window so the runtime and shims inherit the new affinity. Record the node's allocatable CPU and the new pod's allowed CPU and memory-node lists. Rebuild the images before recalibrating.
+On an existing ARM node configured by the earlier setup script, migrate between campaigns. Restore any active RQ4 memory-budget backup first. Remove its `10-numa.conf` drop-ins for containerd and kubelet under `/etc/systemd/system`. Remove the experiment's `reservedSystemCPUs` entry from the active kubelet configuration (normally `/var/lib/kubelet/config.yaml`) and from the saved kubeadm configuration used for upgrades. Preserve independent administrator reservations. Reboot the node in a maintenance window so the runtime and shims inherit the new affinity. Record the node's allocatable CPU and the new pod's allowed CPU and memory-node lists. Rebuild the images before recalibrating. The sampler reads the workload’s event volume under the testbed’s kubelet root, `/var/lib/kubelet`.
 
 ```sh
 sudo nerdctl --namespace k8s.io build -t vpaexp-pagerank:3 function/
@@ -44,7 +44,7 @@ The run checks the calibration identity, schedule, CPU request and deployed imag
 For contention calibrate PageRank twice with `--window contention`, once per `--stream target` and
 `--stream neighbor`. On the ARM node, inspect `scripts/rq4-budget.sh plan 6656` and use
 `scripts/rq4-budget.sh apply 6656` between runs to set the candidate budget. Restore the original
-reservation with `scripts/rq4-budget.sh restore` before recalibrating. The runner checks actual capacity
+reservation with `scripts/rq4-budget.sh restore` before recalibrating. The sampler reads the workload’s event volume under the testbed’s kubelet root, `/var/lib/kubelet`. The runner checks actual capacity
 in both conditions. After the pilot, run the target alone, then repeat with the VPA-managed neighbor
 at the same validated budget. These commands assume the pilot validated 6,656 MiB.
 

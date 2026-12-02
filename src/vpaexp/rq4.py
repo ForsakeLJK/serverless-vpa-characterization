@@ -221,6 +221,13 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             sampler = samplers[app] = "sampler" if index == 0 else "sampler-neighbor"
             sampler_spec = config.sampler_manifest(profile.namespace, profile.image, cid, sampler, 128 // len(plans))
             sampler_spec["spec"]["containers"][0]["command"].extend(["--identity-file", "/data/identity"])
+            # Read the pod's disk-backed log volume even while the workload is in restart backoff.
+            uid = pod["metadata"]["uid"]
+            volume = f"/var/lib/kubelet/pods/{uid}/volumes/kubernetes.io~empty-dir/worker-events"
+            sampler_spec["spec"]["volumes"].append(
+                {"name": "worker-events", "hostPath": {"path": volume, "type": "Directory"}})
+            sampler_spec["spec"]["containers"][0]["volumeMounts"].append(
+                {"name": "worker-events", "mountPath": "/worker-events", "readOnly": True})
             kc.apply(sampler_spec)
             kc.run("wait", "--for=condition=Ready", f"pod/{sampler}", "--timeout=120s")
             # Record PID 1's actual CPU affinity and memory placement for the ARM pilot.
@@ -284,13 +291,7 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
                     ("final-vpa.json", ["get", "vpa", "--field-selector", f"metadata.name={app}", "-o", "json"]),
                 ]:
                     (plan.out_dir / file).write_text(kc.run(*command, check=False))
-                # The pod volume contains events from every incarnation of the container.
-                try:
-                    events = kc.run("exec", pods[app], "--", "cat", "/var/log/vpaexp/worker.jsonl")
-                except RuntimeError as exc:
-                    (plan.out_dir / "worker-collection-error.txt").write_text(str(exc))
-                else:
-                    (plan.out_dir / "worker.jsonl").write_text(events)
+                collect_worker_events(kc, sampler, pods[app], plan.out_dir)
             (root / "node-events.json").write_text(kc.run(
                 "get", "events", "-A", "--field-selector", f"involvedObject.kind=Node,involvedObject.name={before['node']}",
                 "-o", "json", namespaced=False))
@@ -314,6 +315,8 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
         summary = metrics.as_json(run)
         if not len(run.samples.t) or not run.pods or (plan.flags and not run.recommendations):
             summary.update(valid=False, invalid_reason="incomplete RQ4 collector data")
+        if not (plan.out_dir / "worker.jsonl").is_file():
+            summary.update(valid=False, invalid_reason="missing worker events; see worker-collection-error.txt")
         if budget_error:
             summary.update(valid=False, invalid_reason="shared workload budget missing or changed during replay")
         write_json(plan.out_dir / "summary.json", summary)
@@ -321,6 +324,20 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             failures.append(f"{plan.out_dir}: {summary['invalid_reason']}")
     if failures:
         raise ValueError("\n".join(failures))
+
+
+def collect_worker_events(kc: Kubectl, sampler: str, workload: str, out: Path) -> None:
+    """The sampler can read the pod volume throughout a workload restart."""
+    failures = []
+    for pod, path in [(sampler, "/worker-events/worker.jsonl"), (workload, "/var/log/vpaexp/worker.jsonl")]:
+        try:
+            events = kc.run("exec", pod, "--", "cat", path)
+        except RuntimeError as exc:
+            failures.append(str(exc))
+        else:
+            (out / "worker.jsonl").write_text(events)
+            return
+    (out / "worker-collection-error.txt").write_text("\n".join(failures))
 
 
 def split_audit(audit: Path, namespace: str, pods: dict[str, str], plans: dict[str, RunPlan]) -> None:

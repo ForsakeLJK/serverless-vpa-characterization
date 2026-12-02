@@ -91,7 +91,7 @@ async def _send_one(
     stage = "request_headers"
     http_status = error_kind = exception_type = error_number = detail = None
     try:
-        async with session.post(url, json=payload, headers={"X-Request-ID": str(request_id)}) as resp:
+        async with session.post(url, json=payload, headers={"X-Request-ID": str(request_id)}, allow_redirects=False) as resp:
             http_status = resp.status
             stage = "response_body"
             raw = await resp.read()

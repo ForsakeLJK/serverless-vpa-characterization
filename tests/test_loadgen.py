@@ -9,20 +9,25 @@ import numpy as np
 import pytest
 from aiohttp import web
 
-from vpaexp.loadgen import run_replay
+from vpaexp.loadgen import replay_async, run_replay
 from vpaexp.records import ClientLog, csv_rows, read_client_log
 
 Handler = Callable[[web.Request], "asyncio.Future[web.Response] | object"]
 
 
 @contextmanager
-def function_server(delay_s: float = 0.0, status: int = 200, result: float = 1.0) -> Iterator[str]:
+def function_server(delay_s: float = 0.0, status: int = 200, result: float = 1.0,
+                    raw: bytes | None = None) -> Iterator[str]:
     """A stand-in for the function pod, on a real local socket."""
     import threading
 
     async def handle(request: web.Request) -> web.Response:
         assert await request.json() == {"size": 3, "seed": 42}
         await asyncio.sleep(delay_s)
+        if status == 302:
+            return web.Response(status=302, headers={"Location": "/redirected"})
+        if raw is not None:
+            return web.Response(body=raw)
         return web.json_response({"result": result}, status=status)
 
     loop = asyncio.new_event_loop()
@@ -91,3 +96,19 @@ def test_a_response_with_the_wrong_result_is_an_error(tmp_path: Path) -> None:
     assert log.status.tolist() == ["error"]
     row, = csv_rows(tmp_path / "client.csv")
     assert row["error_kind"] == "invalid_result" and row["http_status"] == "200"
+
+@pytest.mark.parametrize(("status", "raw", "kind"), [(302, None, "http_status"), (200, b"broken json", "invalid_json")])
+def test_original_http_response_is_classified(tmp_path: Path, status: int, raw: bytes | None, kind: str) -> None:
+    with function_server(status=status, raw=raw) as url:
+        replay(url, [0.0], tmp_path)
+    row, = csv_rows(tmp_path / "client.csv")
+    assert (row["status"], row["http_status"], row["error_kind"]) == ("error", str(status), kind)
+
+
+def test_sent_request_finishes_after_the_arrival_window(tmp_path: Path) -> None:
+    path = tmp_path / "client.csv"
+    with function_server(delay_s=0.25) as url:
+        start = asyncio.run(replay_async(url, np.array([0.]), {"size": 3, "seed": 42}, None,
+                                         path, 1.0, duration_s=0.1))
+    row, = csv_rows(path)
+    assert row["status"] == "ok" and float(row["completed"]) > start + 0.1

@@ -35,8 +35,8 @@ def _listen(port: int) -> socket.socket:
     return s
 
 
-def _read_request(conn: socket.socket) -> tuple[bytes, str | None]:
-    """Read one HTTP request and return its body."""
+def _read_headers(conn: socket.socket) -> tuple[bytes, int, str | None]:
+    """Read headers and keep the request ID before receiving the rest of the body."""
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = conn.recv(65536)
@@ -52,12 +52,7 @@ def _read_request(conn: socket.socket) -> tuple[bytes, str | None]:
             request_id = value.strip().decode("ascii")
         if name.strip().lower() == b"content-length":
             length = int(value)
-    while len(body) < length:
-        chunk = conn.recv(65536)
-        if not chunk:
-            raise ConnectionError("client closed mid-body")
-        body += chunk
-    return body, request_id
+    return body, length, request_id
 
 
 def _respond(conn: socket.socket, status: str, body: bytes) -> None:
@@ -77,7 +72,13 @@ def _serve_one(conn: socket.socket, handler: Handler, accepted: float, active: i
         os.write(EVENT_FD, line.encode())
 
     try:
-        raw, request_id = _read_request(conn)
+        raw, length, request_id = _read_headers(conn)
+        stage = "read_body"
+        while len(raw) < length:
+            chunk = conn.recv(65536)
+            if not chunk:
+                raise ConnectionError("client closed mid-body")
+            raw += chunk
         stage = "decode"
         event = json.loads(raw)
         record("dispatch", created=created, active=active, dispatch=time.monotonic() - accepted)

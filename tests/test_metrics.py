@@ -288,3 +288,16 @@ def test_resize_applied_during_drain_is_pending_at_the_end_of_the_hour(tmp_path:
     assert run.resizes[0].applied_t == T0 + 102
     whole = summarize(run)["whole"]
     assert whole["resizes_pending_at_end"] == 1 and whole["resizes"] == 0
+
+def test_uncapped_run_uses_applied_memory_limits_and_actual_drain_latency(tmp_path: Path) -> None:
+    actual = res(2000)
+    snapshot = pod(10, actual, actual)
+    resources = snapshot["object"]["status"]["containerStatuses"][0]["resources"]
+    resources["requests"] = res(3000)
+    resources["limits"] = {"memory": "2000Mi"}
+    folder = write_run(tmp_path, client=[(95., 40., "ok"), (96., 0.01, "error")], pods=[snapshot],
+                       meta={"timeout_s": None, "replay_duration_s": 100})
+    run = load_run(folder)
+    summary = summarize(run)["whole"]
+    assert summary["alloc_mem_bytes"] == 1900 * MI
+    assert summary["p99_s"] == pytest.approx(40.)
