@@ -11,7 +11,7 @@ This research is intended for submission to the 2027 IEEE International Symposiu
 | RQ1. Which demand peaks does VPA observe, and how long do they influence its recommendation? | Align memory usage, samples available to the recommender, recommendation bounds and applied allocation across busy and quiet intervals. |
 | RQ2. How long does a memory resize take, and where does it stall? | Follow each recommendation through the pod patch and kubelet decision. |
 | RQ3. How do baseline and tuned VPA compare with generous fixed memory, and what does tuning change? | Compare each VPA policy with the workload's static control on mean applied memory, p99 latency and failures. Compare tuned and baseline VPA at the same starting allocation. |
-| RQ4. How does adding a VPA-managed neighbor affect the target pod's memory resizes and request performance? | Replay the same PageRank target alone and alongside an independently driven PageRank neighbor, with the same accelerated VPA settings and node memory budget. |
+| RQ4. How does sharing a node affect each VPA’s memory resizes and request performance? | Compare each stream’s paired run with its own isolated run under the same accelerated VPA settings and node memory budget. |
 
 Each distinct condition has one measured 60-minute replay. Comparisons describe the observed requests, resizes and allocations in that hour. The single-pod study uses one common arrival window for all five workload profiles. The contention study uses its own window selected for overlapping demand from two functions.
 
@@ -86,22 +86,23 @@ Select settings independently for each single-pod workload using section 7. The 
 
 Use `updateMode: InPlace`, `minReplicas: 1`, `controlledResources: ["memory"]` and `controlledValues: RequestsAndLimits`. Record the initial allocation, node reserve and per-object memory ceiling. Keep the ceiling identical for the two VPA policies within a case. Attribute recommendations, patches and applied resource changes to their respective pod and container.
 
-### 6.5 PageRank VPA target with and without a neighbor
+### 6.5 PageRank streams alone and together
 
-Replay the contention window in both conditions. Start the pilot with day 2, 16:00–20:00 at 4×, which gives 10,411 target arrivals in one hour. In the co-located run, start the neighbor's 11,464 arrivals from the same trace origin using function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`. Give each workload its own single-replica Deployment, Service and memory-only VPA object. Give both workloads equal priority.
+Replay day 2, 16:00–20:00 at 4×. The target has 10,411 arrivals and the neighbor (function `155e47f8e7f751d0c845049456d01832013c61336a8cd85901330ac821a71534`) has 11,464. Use the same trace origin in all three conditions. Give each active stream its own single-replica Deployment, Service and memory-only VPA. Both workloads have equal priority.
 
 | Condition | Target | Neighbor |
 |---|---|---|
-| Isolated VPA control | Accelerated baseline VPA | Absent |
-| Two VPAs | Accelerated baseline VPA | Separate accelerated baseline VPA |
+| Two VPAs | Accelerated baseline VPA | Accelerated baseline VPA |
+| Target only | Accelerated baseline VPA | Absent |
+| Neighbor only | Absent | Accelerated baseline VPA |
 
-**CPU policy.** Use the shared CPU policy in section 2 for both the target-alone and paired conditions. Each workload can use available node CPUs and competes for CPU time during overlapping bursts.
+**Shared resources.** Use the CPU policy in section 2. Use each stream’s ARM calibration from section 6.1 for its starting memory request and limit. Keep its image, payload, schedule, starting allocation and VPA ceiling identical in its isolated and paired runs. The candidate shared memory budget is 6,656 MiB. Check that the two starting allocations fit together. Set the kubelet reservation so that allocatable memory minus all other pod requests leaves the chosen budget for PageRank. Keep the total sampler request equal across conditions and verify the effective budget before each replay.
 
-**Shared memory budget.** Size each stream’s starting memory request and limit using section 6.1. Pilot a budget of 6,656 MiB if both starting allocations fit. Set the kubelet memory reservation so that node allocatable memory minus the requests of all other pods, including samplers, leaves this budget for the PageRank workloads together. Keep the total sampler memory request equal across conditions. Verify the effective budget before each replay and hold the pilot-selected value fixed. At each resize, headroom is this budget minus the memory already allocated to the target and any neighbor. Keep the target’s schedule, starting allocation, VPA ceiling and CPU policy identical across both measured runs.
+**Measured runs and pilots.** Record the budget and window before the first measured replay and hold them fixed for all three conditions. If a replay informs the choice of budget or window, treat it as a pilot and collect a fresh measured replay at the chosen settings. Retain the first valid measured replay for each condition, including a paired run in which every increase fits.
 
-**Evidence of contention.** In the co-located pilot, identify a target memory increase that would fit if the neighbor released its allocation and that the kubelet defers or declares infeasible. At patch time record the requested increment, both allocations, available allocatable headroom and the kubelet's reason. Check the target's ceiling and other reservations. If headroom later becomes available, record the release and the pending resize outcome. If the pilot shows only simultaneous traffic, adjust the budget or choose another overlapping trace window before freezing the design. In measured runs, report the observed outcome even if every increase fits.
+**Evidence of contention.** In the paired run, attribute a memory increase to contention when the kubelet reports `Deferred` or `Infeasible` and the requested increment exceeds available headroom but would fit if the other pod released its allocation. At patch time, record the requesting stream, requested increment, both applied allocations, headroom and the kubelet’s reason. Verify the requesting pod’s ceiling and the other pod reservations against the node snapshot. If headroom later becomes available, record the release and the pending resize outcome. Report qualifying attempts separately for target and neighbor, including zero for either stream.
 
-Compare the target's applied memory, resize outcomes and delays, p99 latency, throughput and failed requests between the two runs. Attribute a blocked resize to the neighbor using the headroom and kubelet evidence above. The latency and throughput comparison measures the overall effect of adding the neighbor. Report node CPU pressure and each workload’s CPU use alongside those outcomes because the workloads also compete for execution time.
+Compare each stream’s applied memory, resize outcomes and delays, p99 latency, throughput and failed requests with its own isolated control. Report node CPU pressure and each workload’s CPU use alongside request outcomes because both pods also compete for execution time.
 
 ## 7. Tuning within a case
 
@@ -139,14 +140,14 @@ One command should select scenario, workload, window and policy. Store the resul
 | Measured stage | One-hour runs |
 |---|---:|
 | Single pod, five workloads × one shared window × three policies (baseline VPA, static, tuned VPA) | 15 |
-| Contention, baseline VPA target alone and with a baseline VPA neighbor | 2 |
-| **Core measured replay time** | **17 h** |
+| Contention, baseline VPAs together, target only, neighbor only | 3 |
+| **Core measured replay time** | **18 h** |
 
-For each single-pod workload, run the accelerated baseline before its static control and tuning candidates. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 17–27 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
+For each single-pod workload, run the accelerated baseline before its static control and tuning candidates. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 18–28 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
 
 ## 11. Pilot checks
 
-Before the measured campaign, verify that all five workload profiles serve correct results under overlapping requests, that their ARM calibration records include the measurements in section 3, and that the client can maintain the schedule. For every condition, check the admitted experiment pods for CPU requests or limits introduced by namespace defaults. Verify on the host that the quota field of `cpu.max` is `max` for their containers and each ancestor cgroup exposing that file. Check fresh metrics, attribution across container restarts and the three resize timestamps for an applied change. Investigate gaps between sampled and observed peaks using section 6.2. Verify the shared-budget evidence in section 6.5 before using that scenario to study memory contention.
+Before the measured campaign, verify that all five workload profiles serve correct results under overlapping requests, that their ARM calibration records include the measurements in section 3, and that the client can maintain the schedule. For every condition, check the admitted experiment pods for CPU requests or limits introduced by namespace defaults. Verify on the host that the quota field of `cpu.max` is `max` for their containers and each ancestor cgroup exposing that file. Check fresh metrics, attribution across container restarts and the three resize timestamps for an applied change. Investigate gaps between sampled and observed peaks using section 6.2. For RQ4, verify the effective budget before replay and use the evidence in section 6.5 to attribute individual resize outcomes.
 
 ## 12. Figures and interpretation
 
