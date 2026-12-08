@@ -16,23 +16,27 @@ scripts/build-workloads.sh sudo nerdctl --namespace k8s.io build
 ```sh
 uv run vpaexp --profile full calibrate --workload pagerank --window single
 uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy baseline
-uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy static
-uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy tuned --config tuning/candidate.toml
+# Set baseline_target to the target directory of the completed baseline run.
+static_mib=$(python3 - "$baseline_target/sampler.csv" <<'PYTHON'
+import csv, sys
+with open(sys.argv[1]) as samples:
+    peak = max(int(row["memory_peak"]) for row in csv.DictReader(samples) if row["memory_peak"])
+mib = 2**20
+print((115 * peak + 100 * mib - 1) // (100 * mib))
+PYTHON
+)
+uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy static --static-memory-mib "$static_mib"
+for variant in tune-1 tune-2 tune-3; do
+    uv run vpaexp --profile full run --scenario single --workload pagerank --window single --policy tuned --config "tuning/$variant.toml"
+done
 ```
 
 The single-pod commands replay all 10,717 arrivals from trace day 4 in one hour at 24×.
-Calibrate each workload for this schedule before its baseline. Repeat calibration and the three policy runs for `matmul`, `crud-api`, `stream` and `multichase`, using each workload’s own tuning config. The five baselines, five static controls, five selected tuning candidates and two contention runs total 17 measured hours. Additional tuning candidates can bring the total to 27 hours. The contention window uses 4×,
-and the accelerated baseline uses 96× VPA memory history in both scenarios.
+Calibrate each workload for this schedule before its baseline. Repeat the five conditions for each workload. The planned five-workload campaign includes 25 single-pod runs and three contention runs. The contention window uses 4×, and the accelerated baseline uses 96× VPA memory history in both scenarios.
 
-After inspecting the workload’s full baseline, run the static control at a fixed request and limit.
-The default is the profile’s generous size (64 GiB on ARM, 4 GiB on the prototype). Set
-`--static-memory-mib MIB` on this command to choose another size. The measured static run records
-the latest valid full baseline ID for the same calibration and schedule in `run.json`. Its
-`summary.json` reports the fixed size, peak observed memory and headroom in bytes. The kernel
-high-water mark can include warm-up. Check OOM counts and sampler gaps alongside the observed peak.
+For the static control, set the fixed request and limit to the baseline’s maximum recorded `memory_peak` plus 15%, rounded up to whole MiB. Pass that size explicitly as above. The static run records the baseline ID in `run.json`. Its `summary.json` reports its own peak and headroom. The kernel high-water mark can include warm-up. Check OOM counts and sampler gaps alongside the observed peak.
 
-Create the candidate TOML after inspecting that workload’s baseline. Put the diagnosis in a top-level
-`reason` string and the changed settings in `[flags]`. Use `--limit-s 120` for a single-pod rehearsal with 207 scheduled requests. The first arrival is at 86.16 seconds.
+Before the tuned runs, create the three TOMLs named above with a top-level `reason` string and the changed settings in `[flags]`. In `tune-1`, set `memory-aggregation-interval = "5m0s"`. In `tune-2`, set `memory-histogram-decay-half-life = "5m0s"`. In `tune-3`, set both. Each flag defaults to 15 minutes in the campaign baseline. Use `--limit-s 120` for a single-pod rehearsal with 207 scheduled requests. The first arrival is at 86.16 seconds.
 Calibrate on a node with ample memory. Check isolated service, kernel time, process CPU time, worker reuse,
 dispatch, overlap and throttling in the retained probe directories. Matmul retains idle workers until pod replacement.
 Its process CPU time covers all threads and should be interpreted per invocation only in the isolated probe.
@@ -44,7 +48,7 @@ Repeat calibration for each workload and stream after removing CPU requests. The
 **CRUD.** Provision a CouchDB database named `shopping_cart` on a separate machine. Point
 `CART_DATABASE_URL` in `workloads/crud-api.toml` at its private, pod-reachable read endpoint.
 The profile has a reserved example hostname until configured. Keep the same backend image/version,
-resource allocation, database configuration and fixture for calibration and all three policies.
+resource allocation, database configuration and fixture for calibration and all five conditions.
 Record the backend deployment configuration with the calibration. Use a read-only endpoint for the pods.
 On the database host, seed the new database once with an administrative account. These commands
 assume CouchDB listens on localhost and prompt for the password of the account in `COUCHDB_USER`.
@@ -104,7 +108,7 @@ equal to `true`. The top-level `evidence_found` can also reflect a blocked neigh
 pilot lacks target-side evidence, restore the reservation before trying a different budget.
 
 ```sh
-uv run vpaexp select BASELINE/target CANDIDATE1/target CANDIDATE2/target
+uv run vpaexp select BASELINE/target TUNE1/target TUNE2/target TUNE3/target
 uv run vpaexp compare BASELINE/target STATIC/target
 uv run vpaexp compare TUNED/target STATIC/target
 uv run vpaexp compare ISOLATED/target COLOCATED/target

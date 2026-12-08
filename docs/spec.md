@@ -10,7 +10,7 @@ This research is intended for submission to the 2027 IEEE International Symposiu
 |---|---|
 | RQ1. Which demand peaks does VPA observe, and how long do they influence its recommendation? | Align memory usage, samples available to the recommender, recommendation bounds and applied allocation across busy and quiet intervals. |
 | RQ2. How long does a memory resize take, and where does it stall? | Follow each recommendation through the pod patch and kubelet decision. |
-| RQ3. How do baseline and tuned VPA compare with generous fixed memory, and what does tuning change? | Compare each VPA policy with the workload's static control on mean applied memory, p99 latency and failures. Compare tuned and baseline VPA at the same starting allocation. |
+| RQ3. How do baseline and tuned VPA compare with fixed memory sized from the baseline peak, and what does tuning change? | Compare each VPA policy with the workload's static control on mean applied memory, p99 latency and failures. Compare tuned and baseline VPA at the same starting allocation. |
 | RQ4. How does sharing a node affect each VPA’s memory resizes and request performance? | Compare each stream’s paired run with its own isolated run under the same accelerated VPA settings and node memory budget. |
 
 Each distinct condition has one measured 60-minute replay. Comparisons describe the observed requests, resizes and allocations in that hour. The single-pod study uses one common arrival window for all five workload profiles. The contention study uses its own window selected for overlapping demand from two functions.
@@ -41,9 +41,9 @@ Every image exposes a request endpoint and a separate readiness endpoint. There 
 
 PageRank is the capacity case. Each live worker holds graph data, so overlapping requests raise the pod's memory demand. Compare active requests with the pod footprint, headroom and OOM kills during bursts. These observations establish capacity pressure when the footprint reaches the limit. The dominant cost of an individual graph computation is a separate question.
 
-**ARM calibration.** For CRUD, record the elapsed database call time and its share of handler time, both in isolation and under overlap. Record backend errors and throttling where available. For STREAM, choose arrays large enough to exceed the effective last-level cache and report each kernel's useful GB/s from its reference byte count. Measure aggregate useful bytes transferred per elapsed second as invocations overlap. For multichase, compare ns per dependent load for a cache-resident chain and a chain larger than the last-level cache using the same dereference count. Use the larger chain for replay. Record each profile's memory footprint and freeze its payload and execution settings across the three policies.
+**ARM calibration.** For CRUD, record the elapsed database call time and its share of handler time, both in isolation and under overlap. Record backend errors and throttling where available. For STREAM, choose arrays large enough to exceed the effective last-level cache and report each kernel's useful GB/s from its reference byte count. Measure aggregate useful bytes transferred per elapsed second as invocations overlap. For multichase, compare ns per dependent load for a cache-resident chain and a chain larger than the last-level cache using the same dereference count. Use the larger chain for replay. Record each profile's memory footprint and freeze its payload and execution settings across all five conditions.
 
-AWARE's original segment chooses a dimension from 25, 50, 75, 100 and 125, generates random operands and discards the product. For this study, fix the dimension, seed and number of products per request. Begin calibration at 125 × 125. Measure isolated warm end-to-end time, kernel time, CPU time, idle memory, and incremental memory under overlapping requests in the ARM container. Increase the dimension or number of products if worker dispatch and initialization dominate. Verify correct results under overlap and that multiple requests execute simultaneously. Record worker reuse, idle footprint and observed throttling. Freeze one payload and worker lifecycle for all three single-pod policies before comparison. The calibration establishes whether matmul is compute-bound on this machine.
+AWARE's original segment chooses a dimension from 25, 50, 75, 100 and 125, generates random operands and discards the product. For this study, fix the dimension, seed and number of products per request. Begin calibration at 125 × 125. Measure isolated warm end-to-end time, kernel time, CPU time, idle memory, and incremental memory under overlapping requests in the ARM container. Increase the dimension or number of products if worker dispatch and initialization dominate. Verify correct results under overlap and that multiple requests execute simultaneously. Record worker reuse, idle footprint and observed throttling. Freeze one payload and worker lifecycle for all five single-pod conditions before comparison. The calibration establishes whether matmul is compute-bound on this machine.
 
 ## 4. Arrival windows and replay clock
 
@@ -59,9 +59,9 @@ Assign every scheduled arrival a stable request ID. Record its scheduled send, a
 
 ### 6.1 Initial memory allocation
 
-Size the pod during the ARM workload calibration. Use measured warm service time and the fixed arrival schedule to estimate peak overlap. Exercise that overlap briefly with ample memory with unrestricted CPU use and record the peak container footprint, including idle workers. Use that peak plus 15%, rounded up to whole MiB, as the workload's starting memory request and limit. Check that the sizing probe succeeds and freeze the value for both VPA policies. The probe supplies a starting allocation and adds no full-window comparison run.
+Size the pod during the ARM workload calibration. Use measured warm service time and the fixed arrival schedule to estimate peak overlap. Exercise that overlap briefly with ample memory with unrestricted CPU use and record the peak container footprint, including idle workers. Use that peak plus 15%, rounded up to whole MiB, as the workload's starting memory request and limit. Check that the sizing probe succeeds and freeze the value for all four VPA configurations. The probe supplies a starting allocation and adds no full-window comparison run.
 
-**Single-pod static control.** After each workload’s full accelerated baseline, inspect its memory usage, applied allocation and OOMs to choose a generous fixed memory request and limit. On arm01 the profile default is 65,536 MiB (64 GiB), with 522,957 MiB reported allocatable. Override the default per workload if the baseline warrants it. A baseline that reached its limit gives a lower bound on demand. Check that the chosen request fits the node’s available workload budget at run time. Replay the same full hour with a fresh pod, the same CPU policy, payload and warm-up, and no VPA object. This full replay supplies the no-VPA ablation without a separate burst probe. Record the baseline run ID, fixed size, observed peak usage and headroom at that peak. Report OOMs alongside headroom when judging whether the chosen size was generous.
+**Single-pod static control.** Use the workload’s full accelerated baseline (`default`) to size its static replay. Take the maximum recorded kernel high-water mark (`memory_peak` in `default/target/sampler.csv`) across container lifetimes. Set both the fixed request and limit to `ceil(1.15 × peak_bytes / 2^20)` MiB. The high-water mark can include warm-up, and a baseline OOM can bound the observed peak. Verify the request fits the node budget. Replay the same hour with a fresh pod, identical CPU policy, payload and warm-up, and no VPA object. Record the baseline ID and sizing peak. Report the static run’s own peak, remaining headroom and OOMs separately.
 
 ### 6.2 Accelerated VPA baseline
 
@@ -80,11 +80,18 @@ Keep CPU outside the VPA resource policy. Record the complete effective flag set
 
 ### 6.3 Tuned VPA
 
-Select settings independently for each single-pod workload using section 7. The tuned observation for a case is the run that produced its selected settings.
+Run the same three variants for each workload. The two recommender flags below vary independently. Keep the memory confidence interval at 15 minutes and all other VPA flags at their accelerated baseline values.
+
+| Run | Memory aggregation interval | Memory histogram decay half-life |
+|---|---:|---:|
+| `default` (accelerated baseline) | 15 min | 15 min |
+| `tune-1` | 5 min | 15 min |
+| `tune-2` | 15 min | 5 min |
+| `tune-3` | 5 min | 5 min |
 
 ### 6.4 VPA object
 
-Use `updateMode: InPlace`, `minReplicas: 1`, `controlledResources: ["memory"]` and `controlledValues: RequestsAndLimits`. Record the initial allocation, node reserve and per-object memory ceiling. Keep the ceiling identical for the two VPA policies within a case. Attribute recommendations, patches and applied resource changes to their respective pod and container.
+Use `updateMode: InPlace`, `minReplicas: 1`, `controlledResources: ["memory"]` and `controlledValues: RequestsAndLimits`. Record the initial allocation, node reserve and per-object memory ceiling. Keep the ceiling identical for all four VPA configurations within a case. Attribute recommendations, patches and applied resource changes to their respective pod and container.
 
 ### 6.5 PageRank streams alone and together
 
@@ -106,7 +113,7 @@ Compare each stream’s applied memory, resize outcomes and delays, p99 latency,
 
 ## 7. Tuning within a case
 
-Start from the workload's accelerated baseline result. Diagnose the observed failure or waste, change a declared memory-policy setting, and log the reason, exact flags and outcome. Allow up to three distinct candidate configurations per case. The declared knobs are memory half-life, aggregation interval, confidence interval, target percentile, safety margin, minimum memory, in-bounds lifetime threshold and pod update threshold. Keep polling cadence, CPU policy, payload, arrivals and initial allocation fixed.
+Compare all three variants with the same workload’s baseline, holding the starting allocation, CPU policy, payload and arrivals fixed. Comparing `tune-1` and `tune-2` separately with `default` isolates the interval and half-life changes respectively. Comparing `tune-3` with each shows the effect of shortening the other setting as well.
 
 Select the candidate with the lowest time-weighted mean applied memory among those whose p99 and failed-request rate are both at or below that workload’s observed accelerated baseline values. Among candidates within 5% of the lowest qualifying memory, prefer fewer OOM kills. If none meets both service targets, report the candidate with the fewest failed requests and identify the missed target. Show the tuning log alongside the selected observation so readers can see how it was chosen.
 
@@ -139,11 +146,11 @@ One command should select scenario, workload, window and policy. Store the resul
 
 | Measured stage | One-hour runs |
 |---|---:|
-| Single pod, five workloads × one shared window × three policies (baseline VPA, static, tuned VPA) | 15 |
+| Single pod, five planned workloads × one shared window × five conditions (default, static, tune-1, tune-2, tune-3) | 25 |
 | Contention, baseline VPAs together, target only, neighbor only | 3 |
-| **Core measured replay time** | **18 h** |
+| **Core measured replay time** | **28 h** |
 
-For each single-pod workload, run the accelerated baseline before its static control and tuning candidates. Each workload's selected tuning candidate supplies its tuned run. If tuning explores additional candidates within the section 7 budget, each costs one hour, up to two extra per workload. The total measured replay time including that exploration is 18–28 hours. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
+For each single-pod workload, run the accelerated baseline before its static control and tuning candidates. Selection uses the three measured tuning runs. The current analysis data contain all five conditions for PageRank, matmul, STREAM and multichase (archived as `pointer_chase`). CRUD remains outside this snapshot. Budget ARM calibration, contention sizing and pilot time separately. Each pilot replay fits within one hour.
 
 ## 11. Pilot checks
 
@@ -153,4 +160,4 @@ Before the measured campaign, verify that all five workload profiles serve corre
 
 For each workload, align offered load, successful throughput, request outcomes and p99 with memory usage, recommendation bounds and applied allocation. Mark OOMs and resize events. Show the recommendation-to-patch and patch-to-application delays for individual attempts. Pair whole-hour summaries with quarter counts so quiet intervals and gaps remain visible. For RQ4, show both pods and the shared budget on one time axis.
 
-Report observed differences in memory, latency and failed requests with their denominators. For each single-pod VPA policy, report its time-weighted mean applied allocation and the percentage saved relative to the stated fixed static allocation. A request percentile describes the requests in that run. Each selected tuned result was chosen on the same case used to report it. The single-pod findings apply to the five calibrated profiles on one arrival pattern. Use the calibration measurements to interpret how service time and request overlap affect the memory demand seen by VPA. The four history intervals bound the conclusions about memory aging.
+Report observed differences in memory, latency and failed requests with their denominators. For each single-pod VPA policy, report its time-weighted mean applied allocation and the percentage saved relative to the stated fixed static allocation. A request percentile describes the requests in that run. Each selected tuned result was chosen on the same case used to report it. The single-pod findings apply to the measured profiles on one arrival pattern. Use the calibration measurements to interpret how service time and request overlap affect the memory demand seen by VPA. Interpret memory aging within the one-hour replay, which spans four nominal aggregation intervals at 15 minutes or twelve at 5 minutes.
