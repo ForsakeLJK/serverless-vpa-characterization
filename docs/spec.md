@@ -70,7 +70,7 @@ Accelerate memory history **96×**. In one hour the pod spans four nominal 15-mi
 | Setting | Campaign baseline |
 |---|---|
 | Memory aggregation interval, memory histogram decay half-life, memory confidence interval | 15 min each, from 24 h divided by 96 |
-| Memory aggregation interval count, target percentile, safety margin, minimum-memory flag | 8, 0.90, 0.15, 250 MB respectively |
+| Memory aggregation interval count, target percentile, safety margin, minimum-memory flag | 8, 0.90, 0.15, 250 MB respectively, DEFAULT |
 | Metrics Server resolution, recommender interval, updater interval | 15 s each |
 | In-bounds eviction lifetime threshold, post-OOM threshold, pod update threshold | 3 h, 150 s, 0.10 respectively, retained from the existing 4× controller settings |
 
