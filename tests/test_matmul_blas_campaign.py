@@ -12,8 +12,11 @@ from vpaexp.run import RunPlan
 from vpaexp.workload import Workload
 
 
-def test_blas_matrix_uses_sizing_default_peak_and_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    workload = Workload.load("matmul-blas-4096")
+@pytest.mark.parametrize("name", ["matmul-blas-2048", "matmul-blas-4096"])
+def test_blas_matrix_uses_sizing_default_peak_and_resumes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    workload = Workload.load(name)
     key = workload.calibration_key("full")
     cal = {"key": key, "cpu_m": None, "memory_bytes": 512 * config.MI, "service_s": 1.0,
            "schedule_hash": campaign.fingerprint(campaign.schedule("single", "target"))}
@@ -40,8 +43,8 @@ def test_blas_matrix_uses_sizing_default_peak_and_resumes(tmp_path: Path, monkey
     monkeypatch.setattr(metrics, "static_memory", lambda run: {"observed_peak_bytes": 100 * config.MI + 1})
     script = Path(__file__).resolve().parents[1] / "scripts/matmul-blas-campaign.py"
     launch = runpy.run_path(str(script))["run_campaign"]
-    launch(tmp_path, 15)
-    launch(tmp_path, 15)
+    launch(tmp_path, 15, name)
+    launch(tmp_path, 15, name)
     assert [p.setting for p in plans] == ["default", "default", "static", "tuned", "tuned", "tuned"]
     assert [p.allocation.memory_bytes // config.MI for p in plans] == [512] + [116] * 5
     assert plans[2].extra is not None

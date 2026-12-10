@@ -12,8 +12,8 @@ from vpaexp.run import write_json
 from vpaexp.workload import Workload, tuning_observations
 
 
-def run_campaign(root: Path, spacing: float) -> None:
-    workload = Workload.load("matmul-blas-4096")
+def run_campaign(root: Path, spacing: float, workload_name: str = "matmul-blas-4096") -> None:
+    workload = Workload.load(workload_name)
     args = argparse.Namespace(profile="full", results=root / "sizing", workload=workload.name,
                               scenario="single", window="single", stream="target", trace="target",
                               keep_every=1, k=None, neighbor=False, limit_s=None, budget_mib=6656,
@@ -87,13 +87,16 @@ def run_campaign(root: Path, spacing: float) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results", type=Path, default=Path("results/matmul-blas-4096"))
+    parser.add_argument("--workload", choices=("matmul-blas-2048", "matmul-blas-4096"), default="matmul-blas-4096")
+    parser.add_argument("--results", type=Path, help="campaign directory (default: results/<workload>)")
     parser.add_argument("--isolated-spacing-s", type=int, default=15,
                         help="seconds between the 20 isolated requests during a new calibration")
     options = parser.parse_args()
     if options.isolated_spacing_s <= 0:
         parser.error("--isolated-spacing-s must be positive")
+    if options.results is None:
+        options.results = Path("results") / options.workload
     options.results.mkdir(parents=True, exist_ok=True)
     with (options.results / "campaign.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run_campaign(options.results, options.isolated_spacing_s)
+        run_campaign(options.results, options.isolated_spacing_s, options.workload)

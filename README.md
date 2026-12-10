@@ -84,23 +84,53 @@ The pod reads and writes regular documents anonymously. For this setup, the data
 `_security.members.names` and `_security.members.roles` should both be empty arrays, and the
 server must allow anonymous requests. A literal role named `all` requires a matching role.
 Any client that can reach this endpoint has the same document access, so use a database
-reachable only from the intended benchmark network. To inspect the existing database permissions
-on the CouchDB host, run the following with a database admin username. Curl prompts for its password.
+reachable only from the intended benchmark network. On the CouchDB host, create the new database
+with a CouchDB **server admin** account. Curl prompts for the password on each call.
 [Database permissions](https://docs.couchdb.org/en/stable/api/database/security.html) ·
 [Server authentication](https://docs.couchdb.org/en/stable/config/auth.html)
 
 ```sh
-curl --fail-with-body --user "$COUCHDB_ADMIN" http://127.0.0.1:5984/shopping_cart_large/_security
+read -r -p 'CouchDB server admin username: ' COUCHDB_ADMIN
+db=http://127.0.0.1:5984/shopping_cart_large
+curl --fail-with-body --user "$COUCHDB_ADMIN" -X PUT "$db" &&
+  curl --fail-with-body --user "$COUCHDB_ADMIN" -X PUT "$db/_security" \
+    -H 'Content-Type: application/json' \
+    -d '{"admins":{"names":[],"roles":["_admin"]},"members":{"names":[],"roles":[]}}'
 ```
 
-**Build and replay.** From the repository root on the configured ARM host, build the new image
-into the containerd namespace used by kubelet. Calibration starts with a warm-up that checks all
-five writes and queries from the pod. After calibration succeeds, run the 120-second rehearsal.
+Expect `{"ok":true}` twice. If creation returns HTTP 412, the database already exists and the
+second command is skipped. Inspect its settings with
+`curl --fail-with-body --user "$COUCHDB_ADMIN" "$db/_security"`.
+
+**Verify from the pod.** From the repository root on the configured ARM host, build the image
+and run one invocation in a temporary pod in the pilot namespace. The pod reads the local TOML
+from standard input and compares all ten handler results to the profile's expected output.
+
+```sh
+sudo nerdctl --namespace k8s.io build -t vpaexp-crud-api-large:1 -f function/crud/Dockerfile.large function/
+kubectl --context kubernetes-admin@kubernetes -n vpaexp run crud-large-preflight \
+  --image=vpaexp-crud-api-large:1 --image-pull-policy=Never --restart=Never -i --rm \
+  --command -- python -c '
+import os, sys, tomllib
+profile = tomllib.load(sys.stdin.buffer)
+os.environ.update(profile["environment"])
+from crud_large import handler
+result = handler(profile["payload"])
+if result["result"] != profile["expected_result"]:
+    sys.exit("FAIL: cart results differ from the profile")
+print("PASS: five writes and five verified cart reads")
+' < workloads/crud-api-large.toml
+```
+
+Success leaves five documents under a fresh cart ID in `shopping_cart_large`. HTTP 401 or 403
+indicates an access problem. Check the new database's membership and the server's anonymous-access
+settings. A connection error points to the endpoint address, listener or network path from the pod.
+
+**Calibrate and replay.** After the preflight passes, calibrate, then run the 120-second rehearsal.
 It schedules 207 arrivals with the first at 86.16 seconds. Use the complete baseline to assess
 memory across bursts, including the busiest minute near the end of the hour.
 
 ```sh
-sudo nerdctl --namespace k8s.io build -t vpaexp-crud-api-large:1 -f function/crud/Dockerfile.large function/
 uv run vpaexp --profile full calibrate --workload crud-api-large --window single
 uv run vpaexp --profile full run --scenario single --workload crud-api-large --window single --policy baseline --limit-s 120
 # After the rehearsal passes, run the full 10,717-arrival baseline.

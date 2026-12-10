@@ -1,0 +1,12 @@
+image = "vpaexp-matmul-blas-4096:1"
+runtime = "node:22.14.0 / OpenBLAS pthreads DGEMM, one BLAS thread per worker"
+source = "function/matmul-blas/{kernel.js,blas.c} with function/matmul/server.js"
+expected_result = 545248980519
+
+[payload]
+size = 2048
+seed = 42
+products = 1
+
+[environment]
+OPENBLAS_NUM_THREADS = "1"
