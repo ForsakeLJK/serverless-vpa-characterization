@@ -12,8 +12,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Barrier, Lock, Thread
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
@@ -87,6 +88,70 @@ def test_crud_reads_the_fixture_once_per_request_and_checks_its_identity() -> No
             db.shutdown()
             thread.join()
     assert paths == [f"/shopping_cart/{item['cart_id']}%3Agame-gothic"] * 2
+
+
+def test_crud_large_interleaved_carts_and_retry_after_failed_write() -> None:
+    workload = Workload.load("crud-api-large")
+    documents: dict[str, dict[str, Any]] = {}
+    lock, overlap = Lock(), Barrier(2)
+    queries: list[int] = []
+    fail_write = False
+
+    class Database(BaseHTTPRequestHandler):
+        def reply(self, status: int, body: Any) -> None:
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_PUT(self) -> None:
+            assert "Authorization" not in self.headers
+            item = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            key = f"{item['cart_id']}:{item['product_id']}"
+            assert unquote(self.path) == f"/large/{key}"
+            with lock:
+                if key in documents or (fail_write and item["product_id"] == "new-id-1"):
+                    self.reply(409, {"error": "conflict"})
+                    return
+                documents[key] = item
+                first_pair = len(documents) <= 2
+            if first_pair:
+                overlap.wait(timeout=5)
+            self.reply(201, {"ok": True})
+
+        def do_GET(self) -> None:
+            url = urlsplit(self.path)
+            assert "Authorization" not in self.headers
+            assert url.path == "/large/_all_docs"
+            query = parse_qs(url.query)
+            assert query["include_docs"] == ["true"] and query["inclusive_end"] == ["false"]
+            low, high = (json.loads(query[k][0]) for k in ("startkey", "endkey"))
+            with lock:
+                rows = [{"doc": documents[k]} for k in sorted(documents) if low <= k < high]
+                queries.append(len(rows))
+            self.reply(200, {"rows": rows})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Database) as db:
+        thread = Thread(target=db.serve_forever)
+        thread.start()
+        try:
+            endpoint = f"http://127.0.0.1:{db.server_port}/large"
+            with serve("crud_large", Path("function/crud"), CART_DATABASE_URL=endpoint) as url:
+                with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                    answers = list(pool.map(lambda _: invoke(url, workload.payload), range(2)))
+                assert sorted(queries) == sorted([1, 2, 3, 4, 5] * 2)
+                fail_write = True
+                with pytest.raises(urllib.error.HTTPError) as error:
+                    invoke(url, workload.payload)
+                assert "CouchDB PUT HTTP 409" in json.load(error.value)["error"]
+                fail_write = False
+                answers.append(invoke(url, workload.payload))
+        finally:
+            db.shutdown()
+            thread.join()
+    assert all(workload.validate(answer) for answer in answers)
+    assert all(answer["measurements"]["db_s"] > 0 for answer in answers)
+    assert all(answer["calibration_context"] == answers[0]["calibration_context"] for answer in answers)
+    assert len(documents) == 16 and len({doc["cart_id"] for doc in documents.values()}) == 4
 
 
 @pytest.fixture(scope="module")

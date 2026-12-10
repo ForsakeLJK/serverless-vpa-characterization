@@ -67,6 +67,72 @@ server header against the calibration. The isolated and overlap records include 
 seconds and median per-request fraction of handler time. Failed reads retain the backend HTTP status
 and any Retry-After value in the error detail.
 
+#### ARM pilot for `crud-api-large`
+
+The separate `crud-api-large` profile runs five sequential write/query pairs in one invocation.
+Every invocation generates a fresh cart ID, including warm-ups and retries. All five writes go to
+that cart. Each query returns its product names, total cost and quantity-weighted average price.
+The client validates all ten results. The handler sums the elapsed time for all ten CouchDB calls
+in `db_s`. Any failed operation stops the invocation. `backend_status` on success is the final query's HTTP status.
+
+**Private CouchDB endpoint.** The large profile points to `http://192.168.210.24:5984/shopping_cart_large`,
+using the host from the earlier ARM calibration and a dedicated database for writes. If the
+database with pilot access has a different URL, set `CART_DATABASE_URL` in
+`workloads/crud-api-large.toml` before calibration.
+
+The pod reads and writes regular documents anonymously. For this setup, the database's
+`_security.members.names` and `_security.members.roles` should both be empty arrays, and the
+server must allow anonymous requests. A literal role named `all` requires a matching role.
+Any client that can reach this endpoint has the same document access, so use a database
+reachable only from the intended benchmark network. To inspect the existing database permissions
+on the CouchDB host, run the following with a database admin username. Curl prompts for its password.
+[Database permissions](https://docs.couchdb.org/en/stable/api/database/security.html) ·
+[Server authentication](https://docs.couchdb.org/en/stable/config/auth.html)
+
+```sh
+curl --fail-with-body --user "$COUCHDB_ADMIN" http://127.0.0.1:5984/shopping_cart_large/_security
+```
+
+**Build and replay.** From the repository root on the configured ARM host, build the new image
+into the containerd namespace used by kubelet. Calibration starts with a warm-up that checks all
+five writes and queries from the pod. After calibration succeeds, run the 120-second rehearsal.
+It schedules 207 arrivals with the first at 86.16 seconds. Use the complete baseline to assess
+memory across bursts, including the busiest minute near the end of the hour.
+
+```sh
+sudo nerdctl --namespace k8s.io build -t vpaexp-crud-api-large:1 -f function/crud/Dockerfile.large function/
+uv run vpaexp --profile full calibrate --workload crud-api-large --window single
+uv run vpaexp --profile full run --scenario single --workload crud-api-large --window single --policy baseline --limit-s 120
+# After the rehearsal passes, run the full 10,717-arrival baseline.
+uv run vpaexp --profile full run --scenario single --workload crud-api-large --window single --policy baseline
+```
+
+From the repository root, inspect the latest completed run after each replay. The first command
+selects the most recent timestamped directory. The last command reports distinct replay samples
+above 250 MiB and the total sample count. Check `sample_source` to see which series supplied them.
+
+```bash
+targets=(results/full/campaign/crud-api-large/runs/*/target)
+target=${targets[-1]}
+jq '{valid, invalid_reason, outcomes: (.phases.whole | {scheduled, ok, error, timeout, oom_kills})}' "$target/summary.json"
+jq '{sample_source, max_active, history_intervals}' "$target/pilot.json"
+uv run python - "$target" <<'PY'
+import json, sys
+from datetime import datetime
+from pathlib import Path
+target = Path(sys.argv[1])
+run = json.loads((target / "run.json").read_text())
+history = json.loads((target / "history-input.json").read_text())
+samples = [s["bytes"] for s in history
+           if run["replay_start"] <= datetime.fromisoformat(s["timestamp"]).timestamp() < run["replay_end"]]
+print("Samples above 250 MiB:", sum(b > 250 * 2**20 for b in samples), "of", len(samples))
+PY
+```
+
+An hour of successful arrivals writes 53,585 documents plus warm-up. Record the initial database
+state and use equivalent empty database snapshots before measured policy comparisons. Partial carts
+from failures remain available for diagnosis. Database maintenance belongs outside the timed replay.
+
 **STREAM and multichase.** The defaults in the workload TOMLs are starting sizes for ARM calibration.
 The native handlers read the last-level data or unified cache size for the allowed CPUs from Linux
 sysfs. If a VM hides this topology, set `EFFECTIVE_LLC_BYTES` in the profile’s `[environment]`

@@ -108,7 +108,7 @@ def check_probe_evidence(workload: Workload, calibration: dict[str, Any]) -> Non
                 raise ValueError(f"missing {name} probe aggregate bandwidth")
 
 
-def calibrate(args: argparse.Namespace) -> None:
+def calibrate(args: argparse.Namespace, *, isolated_spacing_s: float = 3.) -> None:
     validate_replay_options(args)
     workload = Workload.load(args.workload)
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
@@ -128,7 +128,8 @@ def calibrate(args: argparse.Namespace) -> None:
         return load_run(plan.out_dir)
 
     def isolated_probe(name: str, case: Workload) -> Run:
-        observation = probe(name, np.arange(10., 70., 3.), 72., case)
+        sends = 10. + np.arange(20, dtype=np.float64) * isolated_spacing_s
+        observation = probe(name, sends, float(sends[-1]) + isolated_spacing_s + 2., case)
         client = observation.client
         if np.any(client.completed[:-1] >= client.sent[1:]):
             raise ValueError(f"{name} requests overlapped; increase the isolation spacing")
@@ -175,7 +176,7 @@ def calibrate(args: argparse.Namespace) -> None:
     write_json(destination, record)
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace, *, initial_vpa_memory_mib: int | None = None) -> None:
     profile = Profile.load(Path("cluster") / f"{args.profile}.toml")
     validate_replay_options(args)
     workload = Workload.load(args.workload)
@@ -188,6 +189,8 @@ def run(args: argparse.Namespace) -> None:
     single_static = args.scenario == "single" and args.policy == "static"
     if args.static_memory_mib is not None and (not single_static or args.static_memory_mib <= 0):
         raise ValueError("--static-memory-mib requires a positive size and the single-pod static policy")
+    if initial_vpa_memory_mib is not None and (args.scenario != "single" or single_static or initial_vpa_memory_mib <= 0):
+        raise ValueError("initial VPA memory requires a positive size and a single-pod VPA policy")
     if args.policy == "tuned" and not args.config:
         raise ValueError("a tuned run needs --config with a reason and a [flags] table")
     tuning = tomllib.loads(Path(args.config).read_text()) if args.config else {}
@@ -209,7 +212,7 @@ def run(args: argparse.Namespace) -> None:
             raise ValueError("calibration does not match the workload, schedule or CPU policy. Recalibrate without CPU requests or limits.")
         check_probe_evidence(workload, cal)
         setting: Setting = "default" if stream == "neighbor" or args.policy == "baseline" else args.policy
-        memory = cal["memory_bytes"]
+        memory = cal["memory_bytes"] if initial_vpa_memory_mib is None else initial_vpa_memory_mib * config.MI
         provenance = {}
         if single_static:
             memory = profile.generous.memory_bytes if args.static_memory_mib is None else args.static_memory_mib * config.MI

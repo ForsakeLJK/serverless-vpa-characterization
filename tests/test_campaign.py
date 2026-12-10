@@ -183,7 +183,7 @@ def test_static_comparison_allows_only_single_pod_memory_difference(tmp_path: Pa
         paired(vpa, static)
 
 
-@pytest.mark.parametrize("name", ["crud-api", "stream", "multichase"])
+@pytest.mark.parametrize("name", ["crud-api", "crud-api-large", "stream", "multichase"])
 def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,7 +221,7 @@ def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
     assert len(plan.schedule) == 10717 and plan.schedule.tolist() == offsets.tolist()
 
 
-@pytest.mark.parametrize("name", ["crud-api", "stream", "multichase"])
+@pytest.mark.parametrize("name", ["crud-api", "crud-api-large", "stream", "multichase"])
 def test_calibrate_cli_records_measurements_from_the_probe_batch(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -237,7 +237,7 @@ def test_calibrate_cli_records_measurements_from_the_probe_batch(
                   sampler=[(i, 1, 200, 0, 0, 0) for i in range(10)],
                   meta={"image_id": "digest", "machine_id": "arm", "setting": "generous"})
         samples = dict.fromkeys(case.measurement_fields, 1.)
-        if name == "crud-api":
+        if "db_s" in workload.measurement_fields:
             samples.update(db_s=.025, backend_status=200)
         # Match the raw data boundary used by the Kubernetes executor.
         telemetry = ["active", "kernel_start", "kernel_end", "kernel_s", "cpu_s", "dispatch_s", "measurements"]
@@ -259,7 +259,7 @@ def test_calibrate_cli_records_measurements_from_the_probe_batch(
     assert overlap["requests"] == record["observed_active"] == record["kernel_overlap"]
     assert record["measurements"]["isolated"]["requests"] == 20
     assert payloads["overlap"] == payloads["isolated"] == workload.payload
-    if name == "crud-api":
+    if "db_s" in workload.measurement_fields:
         assert overlap["median"]["db_fraction_of_handler"] == .25
         assert overlap["backend_status_counts"] == {"200": overlap["requests"]}
     if name == "stream":

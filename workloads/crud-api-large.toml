@@ -1,0 +1,31 @@
+image = "vpaexp-crud-api-large:1"
+runtime = "python:3.12.8 / CouchDB HTTP API"
+source = "SeBS@089e5c6ccece0b4d9508e08eee80cf3527590c4f / 130.crud-api large, fresh cart per invocation"
+measurement_fields = ["backend_status", "db_s"]
+validator = "vpaexp.workload:exact_result"
+expected_result = [
+    {}, {products = ["Test Item 0"], total_cost = 0, avg_price = 0.0},
+    {}, {products = ["Test Item 0", "Test Item 1"], total_cost = 100, avg_price = 100.0},
+    {}, {products = ["Test Item 0", "Test Item 1", "Test Item 2"], total_cost = 500, avg_price = 166.66666666666666},
+    {}, {products = ["Test Item 0", "Test Item 1", "Test Item 2", "Test Item 3"], total_cost = 1400, avg_price = 233.33333333333334},
+    {}, {products = ["Test Item 0", "Test Item 1", "Test Item 2", "Test Item 3", "Test Item 4"], total_cost = 3000, avg_price = 300.0},
+]
+
+[environment]
+CART_DATABASE_URL = "http://192.168.210.24:5984/shopping_cart_large"
+
+[payload]
+size = "large"
+# The handler maps the upstream write cart to one fresh UUID per invocation.
+requests = [
+    {route = "PUT /cart", body = {cart = "write-cart", product_id = "new-id-0", name = "Test Item 0", price = 0, quantity = 0}},
+    {route = "GET /cart", body = {cart = "write-cart"}},
+    {route = "PUT /cart", body = {cart = "write-cart", product_id = "new-id-1", name = "Test Item 1", price = 100, quantity = 1}},
+    {route = "GET /cart", body = {cart = "write-cart"}},
+    {route = "PUT /cart", body = {cart = "write-cart", product_id = "new-id-2", name = "Test Item 2", price = 200, quantity = 2}},
+    {route = "GET /cart", body = {cart = "write-cart"}},
+    {route = "PUT /cart", body = {cart = "write-cart", product_id = "new-id-3", name = "Test Item 3", price = 300, quantity = 3}},
+    {route = "GET /cart", body = {cart = "write-cart"}},
+    {route = "PUT /cart", body = {cart = "write-cart", product_id = "new-id-4", name = "Test Item 4", price = 400, quantity = 4}},
+    {route = "GET /cart", body = {cart = "write-cart"}},
+]

@@ -41,6 +41,12 @@ Every image exposes a request endpoint and a separate readiness endpoint. There 
 
 PageRank is the capacity case. Each live worker holds graph data, so overlapping requests raise the pod's memory demand. Compare active requests with the pod footprint, headroom and OOM kills during bursts. These observations establish capacity pressure when the footprint reaches the limit. The dominant cost of an individual graph computation is a separate question.
 
+The optional `crud-api-large` pilot uses the SeBS `large` input on the same single-pod schedule.
+Each invocation writes five products to a fresh cart in off-node CouchDB, querying the full cart after
+each write. Validate all ten responses and measure total database time across the ten calls. Compare
+the sampled working set with the VPA floor during replay. Keep the original `crud-api` test input
+as the single-item reference. [ARM pilot commands](../README.md#arm-pilot-for-crud-api-large)
+
 **ARM calibration.** For CRUD, record the elapsed database call time and its share of handler time, both in isolation and under overlap. Record backend errors and throttling where available. For STREAM, choose arrays large enough to exceed the effective last-level cache and report each kernel's useful GB/s from its reference byte count. Measure aggregate useful bytes transferred per elapsed second as invocations overlap. For multichase, compare ns per dependent load for a cache-resident chain and a chain larger than the last-level cache using the same dereference count. Use the larger chain for replay. Record each profile's memory footprint and freeze its payload and execution settings across all five conditions.
 
 AWARE's original segment chooses a dimension from 25, 50, 75, 100 and 125, generates random operands and discards the product. For this study, fix the dimension, seed and number of products per request. Begin calibration at 125 × 125. Measure isolated warm end-to-end time, kernel time, CPU time, idle memory, and incremental memory under overlapping requests in the ARM container. Increase the dimension or number of products if worker dispatch and initialization dominate. Verify correct results under overlap and that multiple requests execute simultaneously. Record worker reuse, idle footprint and observed throttling. Freeze one payload and worker lifecycle for all five single-pod conditions before comparison. The calibration establishes whether matmul is compute-bound on this machine.
