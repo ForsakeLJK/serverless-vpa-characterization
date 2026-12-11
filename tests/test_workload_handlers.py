@@ -35,10 +35,16 @@ def serve(module: str, folder: Path, **environment: str) -> Iterator[str]:
         health_port = port()
     env = os.environ | environment | {"PORT": str(request_port), "HEALTH_PORT": str(health_port),
                                       "FUNCTION_MODULE": module, "PYTHONPATH": str(folder.resolve())}
-    with subprocess.Popen([sys.executable, "function/server.py"], env=env, stderr=subprocess.PIPE,
+    command = [sys.executable, "function/server.py"]
+    if module == "spring":
+        jar = Path("function/crud-spring/target/cart-1.jar")
+        if not jar.exists():
+            pytest.skip("build the Java 21 service with mvn -f function/crud-spring/pom.xml package")
+        command = ["java", "-jar", str(jar)]
+    with subprocess.Popen(command, env=env, stderr=subprocess.PIPE,
                           stdout=subprocess.DEVNULL, text=True) as proc:
         try:
-            for _ in range(200):
+            for _ in range(800 if module == "spring" else 200):
                 if proc.poll() is not None:
                     pytest.fail(proc.stderr.read() if proc.stderr else "handler exited")
                 try:
@@ -55,7 +61,8 @@ def serve(module: str, folder: Path, **environment: str) -> Iterator[str]:
 
 
 def invoke(url: str, payload: dict[str, Any]) -> dict[str, Any]:
-    with urllib.request.urlopen(url, data=json.dumps(payload).encode(), timeout=10) as resp:
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as resp:
         body: dict[str, Any] = json.load(resp)
         return body
 
@@ -90,7 +97,8 @@ def test_crud_reads_the_fixture_once_per_request_and_checks_its_identity() -> No
     assert paths == [f"/shopping_cart/{item['cart_id']}%3Agame-gothic"] * 2
 
 
-@pytest.mark.parametrize(("name", "module"), [("crud-api-large", "crud_large"), ("crud-api-rich", "crud_rich")])
+@pytest.mark.parametrize(("name", "module"), [("crud-api-large", "crud_large"), ("crud-api-rich", "crud_rich"),
+                                              ("crud-api-rich-spring", "spring")])
 def test_crud_large_interleaved_carts_and_retry_after_failed_write(name: str, module: str) -> None:
     workload = Workload.load(name)
     documents: dict[str, dict[str, Any]] = {}
@@ -152,7 +160,7 @@ def test_crud_large_interleaved_carts_and_retry_after_failed_write(name: str, mo
     assert all(workload.validate(answer) for answer in answers)
     assert all(answer["measurements"]["db_s"] > 0 for answer in answers)
     assert all(answer["calibration_context"] == answers[0]["calibration_context"] for answer in answers)
-    if name == "crud-api-rich":
+    if name in ("crud-api-rich", "crud-api-rich-spring"):
         assert all(a["measurements"]["query_bytes"] > a["measurements"]["max_query_bytes"] > 0 for a in answers)
         answers[0]["result"][3]["lines"][0]["options"]["size"] = "incorrect"
         assert not workload.validate(answers[0])

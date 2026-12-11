@@ -196,6 +196,37 @@ time alongside the cgroup high-water mark and the number of replay working-set s
 250 MiB. The handler also returns the richer cart summaries to the client, so response
 serialization contributes to the measured workload.
 
+#### ARM pilot for `crud-api-rich-spring`
+
+This Spring MVC service runs on Java 21 with embedded Tomcat, Jackson and a shared JDK HTTP client.
+The runner reads the five input lines, expected cart summaries, validator, measurement fields and
+CouchDB endpoint directly from `workloads/crud-api-rich.toml`. Each invocation uses a fresh cart and
+alternates five inserts with five whole-cart queries. The single-pod replay uses the same 24× trace.
+The image logs JVM settings at startup and leaves heap sizing to the container-aware JVM.
+The ARM image build requires registry and Maven Central access.
+
+Run on the configured ARM node from the repository root:
+
+```bash
+sudo nerdctl --namespace k8s.io build -t vpaexp-crud-api-rich-spring:1 function/crud-spring/
+uv run vpaexp --profile full calibrate --workload crud-api-rich-spring --window single
+uv run vpaexp --profile full run --scenario single --workload crud-api-rich-spring --window single --policy baseline --limit-s 120
+```
+
+Check the rehearsal in `results/full/campaign/crud-api-rich-spring/runs/*/target/summary.json`.
+After 207 successful requests, run the full hour:
+
+```bash
+uv run vpaexp --profile full run --scenario single --workload crud-api-rich-spring --window single --policy baseline
+```
+
+Compare quiet-period and burst memory, including distinct Metrics API samples above 250 MiB, with
+the Python rich-cart baseline. Record the initial CouchDB state for each run. Both services write
+five documents per invocation. Spring reuses servlet threads and database connections across
+invocations. Its `cpu_s` is servlet-thread CPU time and its dispatch timer begins at servlet
+filter entry, after connector queuing. The Python wrapper measures child-process CPU time and
+starts its dispatch timer at socket admission.
+
 **STREAM and multichase.** The defaults in the workload TOMLs are starting sizes for ARM calibration.
 The native handlers read the last-level data or unified cache size for the allowed CPUs from Linux
 sysfs. If a VM hides this topology, set `EFFECTIVE_LLC_BYTES` in the profile’s `[environment]`

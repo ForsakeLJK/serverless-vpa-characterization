@@ -43,7 +43,14 @@ class Workload:
 
     @classmethod
     def load(cls, name: str) -> "Workload":
-        profile = cls(name, **tomllib.loads((Path("workloads") / f"{name}.toml").read_text()))
+        folder = Path("workloads")
+        settings = tomllib.loads((folder / f"{name}.toml").read_text())
+        fixture = settings.pop("fixture_profile", None)
+        if fixture is not None:
+            shared = tomllib.loads((folder / f"{fixture}.toml").read_text())
+            settings = {key: shared[key] for key in ("payload", "expected_result", "validator",
+                                                     "environment", "measurement_fields")} | settings
+        profile = cls(name, **settings)
         control_size = profile.cache_resident_chain_bytes
         if control_size is not None and (profile.payload.get("cache_resident") is not False
                                          or not 0 < control_size < profile.payload["chain_bytes"]):

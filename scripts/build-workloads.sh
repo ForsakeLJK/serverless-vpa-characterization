@@ -9,4 +9,5 @@ cd function
 "$@" -t vpaexp-crud-api:1 -f crud/Dockerfile .
 "$@" -t vpaexp-crud-api-large:1 -f crud/Dockerfile.large .
 "$@" -t vpaexp-crud-api-rich:1 -f crud/Dockerfile.rich .
+"$@" -t vpaexp-crud-api-rich-spring:1 crud-spring/
 "$@" -t vpaexp-memory:1 -f memory/Dockerfile .

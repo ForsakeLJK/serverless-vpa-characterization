@@ -1,0 +1,4 @@
+image = "vpaexp-crud-api-rich-spring:1"
+runtime = "Spring Boot 3.5.14 / Java 21 / CouchDB HTTP API"
+source = "SeBS-derived 130.crud-api large / configured workwear cart"
+fixture_profile = "crud-api-rich"
