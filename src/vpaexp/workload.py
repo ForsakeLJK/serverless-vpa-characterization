@@ -59,6 +59,16 @@ def exact_result(body: Any, expected: Any) -> bool:
     return isinstance(body, dict) and type(body.get("result")) is type(expected) and body["result"] == expected
 
 
+def rich_cart_result(body: Any, expected: list[dict[str, Any]]) -> bool:
+    """Check all five write acknowledgements and the growing cart after each read."""
+    results: list[Any] = []
+    total = 0
+    for count, line in enumerate(expected, start=1):
+        total += line["line_total_cents"]
+        results.extend([{}, {"lines": expected[:count], "total_cents": total}])
+    return exact_result(body, results)
+
+
 def numeric_result(body: Any, expected: float) -> bool:
     value = body.get("result") if isinstance(body, dict) else None
     return isinstance(value, (float, int)) and not isinstance(value, bool) and abs(float(value) - expected) <= 1e-9

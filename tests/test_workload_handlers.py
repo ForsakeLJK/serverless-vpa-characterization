@@ -90,8 +90,9 @@ def test_crud_reads_the_fixture_once_per_request_and_checks_its_identity() -> No
     assert paths == [f"/shopping_cart/{item['cart_id']}%3Agame-gothic"] * 2
 
 
-def test_crud_large_interleaved_carts_and_retry_after_failed_write() -> None:
-    workload = Workload.load("crud-api-large")
+@pytest.mark.parametrize(("name", "module"), [("crud-api-large", "crud_large"), ("crud-api-rich", "crud_rich")])
+def test_crud_large_interleaved_carts_and_retry_after_failed_write(name: str, module: str) -> None:
+    workload = Workload.load(name)
     documents: dict[str, dict[str, Any]] = {}
     lock, overlap = Lock(), Barrier(2)
     queries: list[int] = []
@@ -135,7 +136,7 @@ def test_crud_large_interleaved_carts_and_retry_after_failed_write() -> None:
         thread.start()
         try:
             endpoint = f"http://127.0.0.1:{db.server_port}/large"
-            with serve("crud_large", Path("function/crud"), CART_DATABASE_URL=endpoint) as url:
+            with serve(module, Path("function/crud"), CART_DATABASE_URL=endpoint) as url:
                 with concurrent.futures.ThreadPoolExecutor(2) as pool:
                     answers = list(pool.map(lambda _: invoke(url, workload.payload), range(2)))
                 assert sorted(queries) == sorted([1, 2, 3, 4, 5] * 2)
@@ -151,6 +152,10 @@ def test_crud_large_interleaved_carts_and_retry_after_failed_write() -> None:
     assert all(workload.validate(answer) for answer in answers)
     assert all(answer["measurements"]["db_s"] > 0 for answer in answers)
     assert all(answer["calibration_context"] == answers[0]["calibration_context"] for answer in answers)
+    if name == "crud-api-rich":
+        assert all(a["measurements"]["query_bytes"] > a["measurements"]["max_query_bytes"] > 0 for a in answers)
+        answers[0]["result"][3]["lines"][0]["options"]["size"] = "incorrect"
+        assert not workload.validate(answers[0])
     assert len(documents) == 16 and len({doc["cart_id"] for doc in documents.values()}) == 4
 
 

@@ -183,7 +183,7 @@ def test_static_comparison_allows_only_single_pod_memory_difference(tmp_path: Pa
         paired(vpa, static)
 
 
-@pytest.mark.parametrize("name", ["crud-api", "crud-api-large", "stream", "multichase"])
+@pytest.mark.parametrize("name", ["crud-api", "crud-api-large", "crud-api-rich", "stream", "multichase"])
 def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,7 +221,7 @@ def test_new_profiles_require_probe_evidence_and_share_the_full_schedule(
     assert len(plan.schedule) == 10717 and plan.schedule.tolist() == offsets.tolist()
 
 
-@pytest.mark.parametrize("name", ["crud-api", "crud-api-large", "stream", "multichase"])
+@pytest.mark.parametrize("name", ["crud-api", "crud-api-large", "crud-api-rich", "stream", "multichase"])
 def test_calibrate_cli_records_measurements_from_the_probe_batch(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

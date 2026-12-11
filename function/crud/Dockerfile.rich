@@ -1,0 +1,6 @@
+FROM python:3.12.8-slim-bookworm
+WORKDIR /app
+COPY server.py crud/crud_large.py crud/crud_rich.py ./
+ENV FUNCTION_MODULE=crud_rich
+EXPOSE 8080 8081
+CMD ["python", "server.py"]

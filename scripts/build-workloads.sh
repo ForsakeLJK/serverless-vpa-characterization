@@ -8,4 +8,5 @@ cd function
 "$@" -t vpaexp-matmul-blas-4096:1 -f matmul-blas/Dockerfile .
 "$@" -t vpaexp-crud-api:1 -f crud/Dockerfile .
 "$@" -t vpaexp-crud-api-large:1 -f crud/Dockerfile.large .
+"$@" -t vpaexp-crud-api-rich:1 -f crud/Dockerfile.rich .
 "$@" -t vpaexp-memory:1 -f memory/Dockerfile .

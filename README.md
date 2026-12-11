@@ -163,6 +163,39 @@ An hour of successful arrivals writes 53,585 documents plus warm-up. Record the 
 state and use equivalent empty database snapshots before measured policy comparisons. Partial carts
 from failures remain available for diagnosis. Database maintenance belongs outside the timed replay.
 
+#### ARM pilot for `crud-api-rich`
+
+This SeBS-derived variant uses the same private CouchDB database, fresh cart per invocation,
+five write/query pairs and single-pod schedule as `crud-api-large`. Each document snapshots a
+workwear SKU, size, color, embroidery, unit price, quantity, applied line discounts and quantities
+allocated to depots. All amounts are integer cents in a single currency. Each cart read checks
+delivery quantities and returns the selected options, allocations, discounted line totals and
+cart total. The client checks all five intermediate carts against the fixture in the workload TOML.
+Every successful invocation adds five documents. Record the initial CouchDB state for comparisons.
+
+Run from the repository root on the configured ARM host with the writable `shopping_cart_large`
+database. Calibration exercises the rich handler from the pod before the first replay.
+
+```bash
+sudo nerdctl --namespace k8s.io build -t vpaexp-crud-api-rich:1 -f function/crud/Dockerfile.rich function/
+uv run vpaexp --profile full calibrate --workload crud-api-rich --window single
+uv run vpaexp --profile full run --scenario single --workload crud-api-rich --window single --policy baseline --limit-s 120
+```
+
+Check `summary.json` for 207 successes, then run the full baseline to cover the late bursts.
+
+```bash
+uv run vpaexp --profile full run --scenario single --workload crud-api-rich --window single --policy baseline
+```
+
+Results are under `results/full/campaign/crud-api-rich/`. Use the preceding pilot's result
+checks with that directory. The calibration JSON includes isolated and overlapping requests'
+median `query_bytes` (total CouchDB response-body bytes across five cart reads) and
+`max_query_bytes` (largest single read per invocation). Compare worker overlap and database
+time alongside the cgroup high-water mark and the number of replay working-set samples above
+250 MiB. The handler also returns the richer cart summaries to the client, so response
+serialization contributes to the measured workload.
+
 **STREAM and multichase.** The defaults in the workload TOMLs are starting sizes for ARM calibration.
 The native handlers read the last-level data or unified cache size for the allowed CPUs from Linux
 sysfs. If a VM hides this topology, set `EFFECTIVE_LLC_BYTES` in the profile’s `[environment]`

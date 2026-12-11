@@ -1,0 +1,98 @@
+image = "vpaexp-crud-api-rich:1"
+runtime = "python:3.12.8 / CouchDB HTTP API"
+source = "SeBS-derived 130.crud-api large / configured workwear cart"
+measurement_fields = ["backend_status", "db_s", "query_bytes", "max_query_bytes"]
+validator = "vpaexp.workload:rich_cart_result"
+
+[environment]
+CART_DATABASE_URL = "http://192.168.210.24:5984/shopping_cart_large"
+
+[[payload.lines]]
+product_id = "new-id-0"
+name = "Shell jacket"
+sku = "JK-SH-NV-M"
+options = {size = "M", color = "navy", embroidery = "Ops"}
+quantity = 3
+unit_price_cents = 12900
+discounts = [{reason = "Contract price", amount_cents = 1800}, {reason = "Winter campaign", amount_cents = 300}]
+deliveries = [{destination = "North depot", quantity = 2}, {destination = "South depot", quantity = 1}]
+
+[[expected_result]]
+sku = "JK-SH-NV-M"
+options = {size = "M", color = "navy", embroidery = "Ops"}
+quantity = 3
+deliveries = [{destination = "North depot", quantity = 2}, {destination = "South depot", quantity = 1}]
+discount_cents = 2100
+line_total_cents = 36600
+
+[[payload.lines]]
+product_id = "new-id-1"
+name = "Cargo trousers"
+sku = "TR-CG-BK-L"
+options = {size = "L", color = "black", embroidery = ""}
+quantity = 4
+unit_price_cents = 7400
+discounts = [{reason = "Contract price", amount_cents = 1600}]
+deliveries = [{destination = "South depot", quantity = 4}]
+
+[[expected_result]]
+sku = "TR-CG-BK-L"
+options = {size = "L", color = "black", embroidery = ""}
+quantity = 4
+deliveries = [{destination = "South depot", quantity = 4}]
+discount_cents = 1600
+line_total_cents = 28000
+
+[[payload.lines]]
+product_id = "new-id-2"
+name = "High visibility vest"
+sku = "VS-HV-YL-L"
+options = {size = "L", color = "yellow", embroidery = "Safety"}
+quantity = 5
+unit_price_cents = 3600
+discounts = [{reason = "Volume discount", amount_cents = 900}]
+deliveries = [{destination = "North depot", quantity = 3}, {destination = "East depot", quantity = 2}]
+
+[[expected_result]]
+sku = "VS-HV-YL-L"
+options = {size = "L", color = "yellow", embroidery = "Safety"}
+quantity = 5
+deliveries = [{destination = "North depot", quantity = 3}, {destination = "East depot", quantity = 2}]
+discount_cents = 900
+line_total_cents = 17100
+
+[[payload.lines]]
+product_id = "new-id-3"
+name = "Zip fleece"
+sku = "FL-ZP-GY-S"
+options = {size = "S", color = "grey", embroidery = "Ops"}
+quantity = 2
+unit_price_cents = 6900
+discounts = []
+deliveries = [{destination = "East depot", quantity = 2}]
+
+[[expected_result]]
+sku = "FL-ZP-GY-S"
+options = {size = "S", color = "grey", embroidery = "Ops"}
+quantity = 2
+deliveries = [{destination = "East depot", quantity = 2}]
+discount_cents = 0
+line_total_cents = 13800
+
+[[payload.lines]]
+product_id = "new-id-4"
+name = "Rain coat"
+sku = "CT-RN-NV-L"
+options = {size = "L", color = "navy", embroidery = "Field"}
+quantity = 2
+unit_price_cents = 9900
+discounts = [{reason = "Contract price", amount_cents = 1000}]
+deliveries = [{destination = "South depot", quantity = 1}, {destination = "East depot", quantity = 1}]
+
+[[expected_result]]
+sku = "CT-RN-NV-L"
+options = {size = "L", color = "navy", embroidery = "Field"}
+quantity = 2
+deliveries = [{destination = "South depot", quantity = 1}, {destination = "East depot", quantity = 1}]
+discount_cents = 1000
+line_total_cents = 18800
