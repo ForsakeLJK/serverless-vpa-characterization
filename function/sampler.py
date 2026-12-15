@@ -7,6 +7,7 @@ memory.events (cgroup v2) and appends one CSV row. Counters are written as read 
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
@@ -111,19 +112,25 @@ def main() -> int:
                         cgroup = find_cgroup(pod_cgroup, current)
                         identity = current
                         print(f"container restarted; now sampling {cgroup}", flush=True)
-                out.write(sample(cgroup) + "\n")
-            except FileNotFoundError:
+                row = sample(cgroup)
+            except OSError as exc:
+                # An open cgroup file can return ENODEV when its container exits.
+                if not isinstance(exc, FileNotFoundError) and exc.errno != errno.ENODEV:
+                    raise
                 # The container was restarted (for example OOM-killed) and has a new cgroup.
                 # Counters restart from zero there; the analysis treats a drop as a restart.
                 replacement = None
                 try:
                     if not args.identity_file:
                         replacement = newest_container(pod_cgroup, cgroup)
-                except FileNotFoundError:
-                    pass
+                except OSError as retry:
+                    if not isinstance(retry, FileNotFoundError) and retry.errno != errno.ENODEV:
+                        raise
                 if replacement:
                     print(f"container restarted; now sampling {replacement}", flush=True)
                     cgroup = replacement
+            else:
+                out.write(row + "\n")
             out.flush()
             n += 1
             time.sleep(max(0.0, start + n * args.interval - time.monotonic()))

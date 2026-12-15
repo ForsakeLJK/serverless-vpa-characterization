@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 import csv
@@ -219,7 +220,8 @@ def execute_campaign(profile: Profile, plans: dict[str, RunPlan], root: Path, fi
             if calibration and (calibration["image_id"] != image_id or calibration["machine_id"] != before["machine_id"]):
                 raise ValueError("deployed image or testbed differs from calibration")
             sampler = samplers[app] = "sampler" if index == 0 else "sampler-neighbor"
-            sampler_spec = config.sampler_manifest(profile.namespace, profile.image, cid, sampler, 128 // len(plans))
+            sampler_image = os.environ.get("VPAEXP_SAMPLER_IMAGE") or profile.image
+            sampler_spec = config.sampler_manifest(profile.namespace, sampler_image, cid, sampler, 128 // len(plans))
             sampler_spec["spec"]["containers"][0]["command"].extend(["--identity-file", "/data/identity"])
             # Read the pod's disk-backed log volume even while the workload is in restart backoff.
             uid = pod["metadata"]["uid"]
