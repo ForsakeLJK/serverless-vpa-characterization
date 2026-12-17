@@ -1,6 +1,6 @@
 ## Experimental Analysis
 
-Across four workloads, all 48 runs with the Kubernetes Vertical Pod Autoscaler (VPA) recorded more out-of-memory (OOM) kills and higher request error rates than the corresponding fixed allocation (Static). Yet in every one of those runs, the 99th percentile (p99) of latency among successful requests was lower. We examine how these outcomes varied across replays and then consider a separate experiment in which two independently scaled PageRank pods shared a node.
+Across four workloads, all 48 runs with the Kubernetes Vertical Pod Autoscaler (VPA) recorded more out-of-memory (OOM) kills and higher request error rates than the corresponding fixed allocation (Static). Yet in every one of those runs, the 99.99th percentile (p99.99) of latency among successful requests was lower. We examine how these outcomes varied across replays and then consider a separate experiment in which two independently scaled PageRank pods shared a node.
 
 ### Experiments and comparison groups
 
@@ -15,15 +15,15 @@ Each single-pod run replayed the same 10,717 scheduled arrivals over one hour. S
 
 For Matmul, PageRank, pointer chase and STREAM, each VPA policy ran three times. The original run and the two repeats (rep-001 and rep-002) used the same workload configuration, calibration, initial allocation and arrival schedule for each condition. We used the valid replacement for a STREAM Default run in rep-001 whose collector data were incomplete.
 
-Figures 1–5 show each VPA run separately. The diamond and dashed line in each panel mark the one Static run available for that workload. Comparisons with Default use the same workload and batch. CRUD had one run per policy and is reported separately.
+Figures 1–5 show each VPA run separately. Each column represents one workload. The top row shows its single Static run. In Figures 1, 2, 4 and 5, the dashed line marks that reference. In Figure 3, it marks the fraction of the hour covered by the first five minutes. Comparisons with Default use the same workload and batch. CRUD had one run per policy and is reported separately.
 
 ### Utilization gains depend on the workload and policy
 
 Tune-1 exceeded Static in all 12 runs across the four workloads (Figure 1). Default also exceeded Static in every replay of PageRank, pointer chase and STREAM, but fell below Static in all three Matmul runs.
 
-![Utilization by replay, with all Tune-1 points above their workload's Static reference](figures/replays-utilization.svg)
+![Utilization by replay, with all Tune-1 values above their workload's Static reference](figures/replays-utilization.svg)
 
-*Figure 1. Pointer chase was the only workload for which the same policy led in all three batches. Each point averages the fraction of the applied memory allocation in use at each available one-second sample.*
+*Figure 1. Pointer chase was the only workload for which the same policy led in all three batches. Each bar averages the fraction of the applied memory allocation in use at each available one-second sample.*
 
 On pointer chase, Tune-3 achieved the highest mean utilization in every batch, ranging from 8.0% to 8.7% against 5.6% for Static. On PageRank, the same policy went from the highest utilization in the original batch (11.3%) to the lowest among VPA policies in both repeats (7.3% and 5.5%). The last value fell below Static's 7.1%. On STREAM, Tune-3 ranked last, first and last across the three batches.
 
@@ -39,7 +39,7 @@ The first five minutes accounted for 8.3% of the hour. Across the 48 VPA runs, t
 
 ![First-five-minute shares of hourly OOM kills for each workload, policy and batch](figures/replays-early.svg)
 
-*Figure 3. OOM kills clustered early under VPA. Each point gives the percentage of that run's kills occurring in the first five minutes. The 100% shares for Static on Matmul and pointer chase represent just two kills and one kill, respectively.*
+*Figure 3. OOM kills clustered early under VPA. The dark segment shows the share of kills in the first five minutes and the light segment covers the remaining 55 minutes. The dashed line marks 8.3% of the hour. The 100% shares for Static on Matmul and pointer chase represent just two kills and one kill, respectively.*
 
 The early share can fall even as the early count rises. On STREAM under Default, the original run recorded 17 of 36 kills in the first five minutes (47.2%). In rep-001, the early count rose to 20, but the total rose to 63, reducing the share to 31.7%. Kills after minute five more than doubled, from 19 to 43.
 
@@ -49,21 +49,21 @@ Every VPA run had a higher request error rate than its Static reference (Figure 
 
 ![Error rates by workload and policy, showing the wide spread of Tune-3 results](figures/replays-errors.svg)
 
-*Figure 4. Tune-3 had the widest observed range of error rates on each workload. Each point gives the percentage of 10,717 requests that returned an error.*
+*Figure 4. Tune-3 had the widest observed range of error rates on each workload. Each bar gives the percentage of 10,717 requests that returned an error.*
 
 For Tune-3, the difference between the highest and lowest error rates exceeded 40 percentage points on every workload. For Default, it remained below 10 points on each. Similar OOM counts could accompany very different outcomes even under the same policy. Pointer chase under Tune-1 recorded 23 kills in rep-001 and 24 in rep-002, yet the error rate fell from 61.57% to 16.81%.
 
 ### Lower latency among successful requests often accompanies more failures
 
-All 48 VPA runs had a lower successful-request p99 than their respective Static references (Figure 5). The size of the difference varied considerably. On Matmul, p99 remained between 1.10 and 1.15 seconds across all policies. On STREAM, it fell from 52.89 seconds under Static to 1.01–5.78 seconds under Tune-3.
+All 48 VPA runs had a lower successful-request p99.99 than their respective Static references (Figure 5). The size of the difference varied considerably. On Matmul, p99.99 ranged from 1.13 to 1.28 seconds across all policies. On STREAM, it fell from 77.65 seconds under Static to 1.12–11.11 seconds under Tune-3.
 
-![Successful-request p99 latency by replay, with separate scales for the four workloads](figures/replays-p99.svg)
+![Successful-request p99.99 latency by replay, with separate scales for the four workloads](figures/replays-p9999.svg)
 
-*Figure 5. Tune-3 had the lowest p99 on PageRank and STREAM in every batch. Latency runs from scheduled arrival to completion for successful requests. The panels use different scales, with a logarithmic axis for STREAM.*
+*Figure 5. Tune-3 had the lowest p99.99 in all three PageRank batches and in two of the three STREAM batches. On STREAM in rep-001, Tune-1 recorded 9.43 seconds compared with 11.11 seconds for Tune-3. Latency runs from scheduled arrival to completion for successful requests. Each workload has its own linear scale starting at zero.*
 
-PageRank illustrates how much the population of successful requests can change. In the original Tune-3 run, 62.21% of requests succeeded and their p99 was 33.82 seconds. In the repeats, p99 fell to 3.40 and 3.59 seconds, but only 18.01% and 14.71% of arrivals succeeded.
+PageRank illustrates how much the population of successful requests can change. In the original Tune-3 run, 62.21% of requests succeeded and their p99.99 was 51.65 seconds. In the repeats, p99.99 fell to 3.83 and 5.11 seconds, but only 18.01% and 14.71% of arrivals succeeded.
 
-To assess whether tuning improved both outcomes, we compared each tuned policy with Default on the same workload in the same batch. Of 36 comparisons (three tuned policies × four workloads × three batches), only four had both a strictly lower p99 and a strictly lower error rate. The table lists every policy meeting both criteria, using unrounded values.
+To assess whether tuning improved both outcomes, we compared each tuned policy with Default on the same workload in the same batch. Of 36 comparisons (three tuned policies × four workloads × three batches), only four had both a strictly lower p99.99 and a strictly lower error rate. The table lists every policy meeting both criteria, using unrounded values.
 
 | Workload | Original | rep-001 | rep-002 |
 |---|---|---|---|
@@ -72,7 +72,7 @@ To assess whether tuning improved both outcomes, we compared each tuned policy w
 | Pointer chase | None | None | None |
 | STREAM | None | None | None |
 
-No combination improved both measures twice. For example, on PageRank, Tune-2 reduced p99 from 62.24 to 38.29 seconds and the error rate from 37.32% to 31.92% in the original batch. In both repeats, Tune-2 exceeded Default at every plotted percentile from p99 through p99.99. In rep-002, the error rate also rose from 30.92% to 40.35%.
+No combination improved both measures twice. For example, on PageRank, Tune-2 reduced p99.99 from 78.08 to 54.72 seconds and the error rate from 37.32% to 31.92% in the original batch. In both repeats, Tune-2 had a higher p99.99 than Default (43.08 vs. 39.35 seconds in rep-001 and 74.02 vs. 48.24 seconds in rep-002). In rep-002, the error rate also rose from 30.92% to 40.35%.
 
 ### CRUD completed every request under all five policies
 
@@ -125,7 +125,7 @@ Mean utilization gives each sampled second equal weight. Short bursts of demand 
 
 An OOM kill can interrupt requests in progress and leave a function unable to serve new arrivals while it recovers. The number of affected requests may therefore depend on how long recovery takes and how many arrivals occur during that interval. The error clusters in Figure 6 and the variation in error rates at similar kill counts in Figures 2 and 4 are consistent with this explanation. The observations do not identify the cause of each error.
 
-Only successful requests enter the reported latency distribution. For PageRank under Tune-3 in rep-002, a p99 of 3.59 seconds describes fewer than one in six arrivals. Comparing this value alone with Default's 36.49 seconds would obscure the difference in completion rates, 14.71% versus 69.08%. Reporting both outcomes makes that trade-off visible.
+Only successful requests enter the reported latency distribution. For PageRank under Tune-3 in rep-002, a p99.99 of 5.11 seconds describes the 1,576 requests that succeeded out of 10,717 arrivals. Comparing this value alone with Default's 48.24 seconds would obscure the difference in completion rates, 14.71% versus 69.08%. Reporting both outcomes makes that trade-off visible.
 
 ### A higher VPA target does not guarantee more memory
 
@@ -133,13 +133,15 @@ In the paired PageRank run, the kubelet deferred both recommended increases. The
 
 ### Scope and repeatability
 
-The direction of the differences in OOM counts, error rates and successful-request p99 relative to Static was consistent across the 48 VPA runs. Each workload had only one Static reference, so these comparisons cannot estimate run-to-run variation under Static. The 36 tuning comparisons also share Default runs within each workload and batch. Their counts describe the observed replays and do not estimate the probability that a policy will improve both outcomes.
+The direction of the differences in OOM counts, error rates and successful-request p99.99 relative to Static was consistent across the 48 VPA runs. Each workload had only one Static reference, so these comparisons cannot estimate run-to-run variation under Static. The 36 tuning comparisons also share Default runs within each workload and batch. Their counts describe the observed replays and do not estimate the probability that a policy will improve both outcomes.
+
+Each of the 48 VPA runs had fewer than 10,000 successful requests (1,576–9,602). With linear interpolation, each p99.99 therefore falls between the two longest successful-request latencies in that run. A single slow completion can substantially change this estimate.
 
 Three runs per VPA condition reveal substantial variation, especially in Tune-3 error rates, but leave its cause unresolved. CRUD and the solo and paired PageRank placements each have one run per condition. Their results describe those particular runs.
 
 ## Supplementary figures by batch
 
-The original plots include CRUD. The repeat plots use the same Static references. The latency curves show p99, p99.5, p99.9 and p99.99 among successful requests.
+The [p99 comparison](figures/replays-p99.svg) uses the same layout as Figure 5. The original plots include CRUD. The repeat plots use the same Static references. The latency curves show p99, p99.5, p99.9 and p99.99 among successful requests.
 
 | Batch | Utilization | OOM kills | Early kills | Request errors | Tail latency |
 |---|---|---|---|---|---|
